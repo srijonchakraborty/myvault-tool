@@ -4,13 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')}); fs.mkdirSync('dist/vendor',{recursive:true}); for (const f of ['sql-wasm-browser.js','sql-wasm-browser.wasm']) fs.copyFileSync('node_modules/sql.js/dist/'+f,'dist/vendor/'+f);\"",
+    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc --noEmit && esbuild src/app.ts --bundle --format=esm --target=es2022 --outfile=dist/app.js && esbuild src/pqc.ts --bundle --format=esm --target=es2022 --outfile=dist/pqc.js && esbuild src/crypto.ts --format=esm --target=es2022 --outfile=dist/crypto.js && esbuild src/db.ts --format=esm --target=es2022 --outfile=dist/db.js && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')}); fs.mkdirSync('dist/vendor',{recursive:true}); for (const f of ['sql-wasm-browser.js','sql-wasm-browser.wasm']) fs.copyFileSync('node_modules/sql.js/dist/'+f,'dist/vendor/'+f);\"",
     "test": "node --test"
   },
   "dependencies": {
+    "@noble/post-quantum": "^0.8.1",
     "sql.js": "^1.17.0"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.0"
   }
 }

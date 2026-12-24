@@ -31,6 +31,11 @@ export interface SqlJsStatic {
 
 export const MAX_LABEL_LENGTH = 200;
 const MIN_VLT2_BYTES = 4 + 12 + 16; // magic(4) + iv(12) + GCM tag(16)
+const VLTQ_VERSION = 1;
+const VLTQ_SUITE_XWING = 1;
+const XWING_CT_LEN = 1120;
+const VLTQ_HEADER_LEN = 4 + 1 + 1 + 2 + XWING_CT_LEN + 12;
+const MIN_VLTQ_BYTES = VLTQ_HEADER_LEN + MIN_VLT2_BYTES + 16;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const CONTROL_CHARS_RE = /[\x00-\x1F\x7F]/;
 const SQLITE_MAGIC = new TextEncoder().encode("SQLite format 3\0");
@@ -78,6 +83,40 @@ export function validateVlt2Payload(encryption: unknown): string {
   if (magic !== "VLT2" || bytes.length < MIN_VLT2_BYTES)
     throw new Error("Only VLT2 salt-free encrypted payloads can be stored.");
   return compact;
+}
+
+export function validateVaultPayload(encryption: unknown): string {
+  if (typeof encryption !== "string")
+    throw new Error("Encrypted payload must be a Base64 string.");
+  const compact = encryption.replace(/\s+/g, "");
+  if (!compact || compact.length % 4 !== 0 || !BASE64_RE.test(compact))
+    throw new Error("Encrypted payload is not valid Base64.");
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(compact), c => c.charCodeAt(0));
+  } catch {
+    throw new Error("Encrypted payload is not valid Base64.");
+  }
+  if (bytesToBase64(bytes) !== compact)
+    throw new Error("Encrypted payload is not valid canonical Base64.");
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic === "VLT1")
+    throw new Error("Legacy VLT1 payloads embed a salt and cannot be stored in SQLite.");
+  if (magic === "VLT3")
+    throw new Error("Legacy VLT3 payloads cannot be stored in the new schema.");
+  if (magic === "VLTQ") {
+    if (bytes.length < MIN_VLTQ_BYTES)
+      throw new Error("Truncated VLTQ post-quantum encrypted payload.");
+    const version = bytes[4];
+    const suite = bytes[5];
+    const kemCtLen = (bytes[6] << 8) | bytes[7];
+    if (version !== VLTQ_VERSION || suite !== VLTQ_SUITE_XWING || kemCtLen !== XWING_CT_LEN)
+      throw new Error("Unsupported VLTQ version or cipher suite.");
+    return compact;
+  }
+  if (magic === "VLT2" && bytes.length >= MIN_VLT2_BYTES)
+    return compact;
+  throw new Error("Only VLT2 or VLTQ salt-free encrypted payloads can be stored.");
 }
 
 export function verifySqliteBytes(bytes: Uint8Array): void {
@@ -185,7 +224,7 @@ export class VaultDb {
 
   create(label: string, encryption: string): SavedRecord {
     const validLabel = validateLabel(label);
-    const validEncryption = validateVlt2Payload(encryption);
+    const validEncryption = validateVaultPayload(encryption);
     const encryptedAt = new Date().toISOString();
     this.db.run(
       "INSERT INTO encryptions (label, encryption, encrypted_at) VALUES (?, ?, ?)",
