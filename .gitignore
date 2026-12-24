@@ -1,4 +1,7 @@
 node_modules/
+.vercel/
+.env
+.env*.local
 *.log
 *.db
 *.sqlite

@@ -7,11 +7,14 @@
     "node": ">=22.5"
   },
   "scripts": {
-    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true});\"",
+    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')});\"",
     "start": "node server/index.mjs",
     "test": "node --test"
   },
   "devDependencies": {
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
   }
 }
