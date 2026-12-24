@@ -1,16 +1,13 @@
-// AES-256-GCM with a PBKDF2-SHA256 key.
+// Inner AES-256-GCM layer with a PBKDF2-SHA256 key (used exclusively inside VLTQ).
 // VLT2 layout (salt never stored): magic(4) | iv(12) | ciphertext+tag
-// VLT1 legacy layout (decrypt-only, never saved to SQLite): magic(4) | salt(16) | iv(12) | ciphertext+tag
 export type Bytes = Uint8Array<ArrayBuffer>;
 
 const encoder = new TextEncoder();
 const MAGIC_V2 = encoder.encode("VLT2");
-const MAGIC_V1 = encoder.encode("VLT1");
 const ITERATIONS = 600_000;
 export const SALT_LENGTH = 12;
-const V1_SALT = 16, IV = 12, TAG = 16;
+const IV = 12, TAG = 16;
 const HEADER_V2 = MAGIC_V2.length + IV;
-const HEADER_V1 = MAGIC_V1.length + V1_SALT + IV;
 const PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
 const SALT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -37,10 +34,6 @@ export function generateSalt(): string {
 
 export function isVlt2(payload: Uint8Array): boolean {
   return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
-}
-
-export function isVlt1(payload: Uint8Array): boolean {
-  return payload.length >= HEADER_V1 + TAG && MAGIC_V1.every((b, i) => payload[i] === b);
 }
 
 async function deriveKey(password: string, salt: Bytes): Promise<CryptoKey> {
@@ -79,19 +72,7 @@ export async function decrypt(payload: Bytes, password: string, salt = ""): Prom
       throw new Error("Wrong password, wrong salt, or the data was altered.");
     }
   }
-  if (isVlt1(payload)) {
-    const header = payload.slice(0, HEADER_V1);
-    const saltBytes = header.slice(MAGIC_V1.length, MAGIC_V1.length + V1_SALT);
-    const iv = header.slice(MAGIC_V1.length + V1_SALT);
-    const key = await deriveKey(password, saltBytes);
-    try {
-      return new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header }, key, payload.slice(HEADER_V1)));
-    } catch {
-      throw new Error("Wrong password, or the data was altered.");
-    }
-  }
-  throw new Error("This is not data encrypted by this app.");
+  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
 }
 
 export function toBase64(bytes: Bytes): string {

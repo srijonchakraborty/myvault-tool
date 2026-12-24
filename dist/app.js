@@ -169,14 +169,11 @@ var VaultApi = class {
 // src/crypto.ts
 var encoder = new TextEncoder();
 var MAGIC_V2 = encoder.encode("VLT2");
-var MAGIC_V1 = encoder.encode("VLT1");
 var ITERATIONS = 6e5;
 var SALT_LENGTH = 12;
-var V1_SALT = 16;
 var IV = 12;
 var TAG = 16;
 var HEADER_V2 = MAGIC_V2.length + IV;
-var HEADER_V1 = MAGIC_V1.length + V1_SALT + IV;
 var PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
 var SALT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 function validateSalt(salt) {
@@ -200,9 +197,6 @@ function generateSalt() {
 }
 function isVlt2(payload) {
   return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
-}
-function isVlt1(payload) {
-  return payload.length >= HEADER_V1 + TAG && MAGIC_V1.every((b, i) => payload[i] === b);
 }
 async function deriveKey(password2, salt) {
   const material = await crypto.subtle.importKey(
@@ -253,22 +247,7 @@ async function decrypt(payload, password2, salt = "") {
       throw new Error("Wrong password, wrong salt, or the data was altered.");
     }
   }
-  if (isVlt1(payload)) {
-    const header = payload.slice(0, HEADER_V1);
-    const saltBytes = header.slice(MAGIC_V1.length, MAGIC_V1.length + V1_SALT);
-    const iv = header.slice(MAGIC_V1.length + V1_SALT);
-    const key = await deriveKey(password2, saltBytes);
-    try {
-      return new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header },
-        key,
-        payload.slice(HEADER_V1)
-      ));
-    } catch {
-      throw new Error("Wrong password, or the data was altered.");
-    }
-  }
-  throw new Error("This is not data encrypted by this app.");
+  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
 }
 function toBase64(bytes) {
   let s = "";
@@ -4353,6 +4332,126 @@ async function unwrapWithPqc(payload, secretKey) {
   }
   return inner;
 }
+async function encryptVltQ(data, password2, salt, publicKey) {
+  const innerVlt2 = await encrypt(data, password2, salt);
+  return wrapWithPqc(innerVlt2, publicKey);
+}
+async function decryptVltQ(payload, password2, salt, secretKey) {
+  if (!isVltQ(payload)) {
+    throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
+  }
+  const innerVlt2 = await unwrapWithPqc(payload, secretKey);
+  return decrypt(innerVlt2, password2, salt);
+}
+
+// src/zip.ts
+var encoder3 = new TextEncoder();
+var CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) !== 0 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let crc = 4294967295;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+  }
+  return (crc ^ 4294967295) >>> 0;
+}
+function dosDateTime(date) {
+  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const seconds = Math.floor(date.getSeconds() / 2);
+  return {
+    dosTime: hours << 11 | minutes << 5 | seconds,
+    dosDate: year - 1980 << 9 | month << 5 | day
+  };
+}
+function createZip(entries, date = /* @__PURE__ */ new Date()) {
+  if (entries.length === 0) {
+    throw new Error("ZIP archive must contain at least one file.");
+  }
+  const { dosTime, dosDate } = dosDateTime(date);
+  const prepared = entries.map((entry) => {
+    if (!entry.name || entry.name.startsWith("/") || entry.name.includes("..")) {
+      throw new Error(`Invalid ZIP entry name: "${entry.name}".`);
+    }
+    const nameBytes = encoder3.encode(entry.name);
+    const dataBytes = typeof entry.data === "string" ? encoder3.encode(entry.data) : entry.data;
+    const crc = crc32(dataBytes);
+    return { nameBytes, dataBytes, crc, offset: 0 };
+  });
+  let localTotal = 0;
+  let cdTotal = 0;
+  for (const item of prepared) {
+    item.offset = localTotal;
+    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
+    cdTotal += 46 + item.nameBytes.length;
+  }
+  const totalSize = localTotal + cdTotal + 22;
+  const out = new Uint8Array(new ArrayBuffer(totalSize));
+  const view = new DataView(out.buffer);
+  let pos = 0;
+  for (const item of prepared) {
+    view.setUint32(pos, 67324752, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 2048, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, dosTime, true);
+    view.setUint16(pos + 12, dosDate, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.dataBytes.length, true);
+    view.setUint32(pos + 22, item.dataBytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    pos += 30;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+    out.set(item.dataBytes, pos);
+    pos += item.dataBytes.length;
+  }
+  const cdOffset = pos;
+  for (const item of prepared) {
+    view.setUint32(pos, 33639248, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 2048, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, dosTime, true);
+    view.setUint16(pos + 14, dosDate, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.dataBytes.length, true);
+    view.setUint32(pos + 24, item.dataBytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, item.offset, true);
+    pos += 46;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+  }
+  view.setUint32(pos, 101010256, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, cdTotal, true);
+  view.setUint32(pos + 16, cdOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return out;
+}
 
 // src/app.ts
 var $ = (id) => document.getElementById(id);
@@ -4377,13 +4476,15 @@ var password = $("password");
 var saltInput = $("salt");
 var saltCount = $("salt-count");
 var genSaltBtn = $("gen-salt");
-var usePqc = $("use-pqc");
 var genPqcKeysBtn = $("gen-pqc-keys");
 var pqcPubFile = $("pqc-pub-file");
 var pqcKeyFile = $("pqc-key-file");
+var pqcPubBadge = $("pqc-pub-badge");
+var pqcKeyBadge = $("pqc-key-badge");
 var pqcStatus = $("pqc-status");
 var input = $("input");
 var output = $("output");
+var copyOutputBtn = $("copy-output");
 var file = $("file");
 var labelInput = $("label");
 var saveBtn = $("save");
@@ -4392,6 +4493,10 @@ var searchInput = $("search");
 var refreshBtn = $("refresh");
 var dbStatus = $("db-status");
 var savedList = $("saved-list");
+var savedTabCount = $("saved-tab-count");
+var segWorkspace = document.getElementById("seg-workspace");
+var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+var tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
 var buttons = [$("enc"), $("dec")];
 var dbLocation = $("db-location");
 var dbSize = $("db-size");
@@ -4419,8 +4524,42 @@ var searchTimer;
 var api = new VaultApi(() => {
   showLogin("Your session expired. Sign in again.");
 });
+function activateTab(tabId, focusTab = false) {
+  for (const btn of tabButtons) {
+    const active = btn.id === tabId;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+    if (active && focusTab) btn.focus();
+  }
+  for (const panel of tabPanels) {
+    const controlledBy = panel.getAttribute("aria-labelledby");
+    panel.hidden = controlledBy !== tabId;
+  }
+}
+for (const btn of tabButtons) {
+  btn.onclick = () => activateTab(btn.id);
+  btn.onkeydown = (e) => {
+    const idx = tabButtons.indexOf(btn);
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx + 1) % tabButtons.length].id, true);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length].id, true);
+    }
+  };
+}
+function setStatus(el, message, tone = "info") {
+  el.textContent = message;
+  if (message) {
+    el.dataset.tone = tone;
+  } else {
+    delete el.dataset.tone;
+  }
+}
 function updateSaltCount() {
   saltCount.textContent = `${saltInput.value.length}/${SALT_LENGTH}`;
+  saltCount.dataset.ready = saltInput.value.length === SALT_LENGTH ? "true" : "false";
 }
 function formatDate(iso) {
   const date = new Date(iso);
@@ -4431,34 +4570,41 @@ function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
-function download(data, name) {
-  const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+function download(data, name, type = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1e3);
 }
-function updatePqcStatus(message) {
+function updatePqcStatus(message, tone = "info") {
+  pqcPubBadge.dataset.loaded = pqcPublicKey ? "true" : "false";
+  pqcPubBadge.textContent = pqcPublicKey ? "Public key ready" : "Public key missing";
+  pqcKeyBadge.dataset.loaded = pqcSecretKey ? "true" : "false";
+  pqcKeyBadge.textContent = pqcSecretKey ? "Private key ready" : "Private key missing";
   if (message) {
-    pqcStatus.textContent = message;
+    setStatus(pqcStatus, message, tone);
     return;
   }
+  const bothMissing = !pqcPublicKey && !pqcSecretKey;
+  const bothReady = Boolean(pqcPublicKey && pqcSecretKey);
+  const autoTone = bothReady ? "success" : bothMissing ? "warning" : "info";
   const pubState = pqcPublicKey ? "Public key loaded" : "No public key";
   const keyState = pqcSecretKey ? "Private key loaded" : "No private key";
-  pqcStatus.textContent = `${pubState} \xB7 ${keyState}. Keys stay on this device and are never stored in SQLite.`;
+  setStatus(pqcStatus, `${pubState} \xB7 ${keyState}. Keys stay strictly on this device and are never stored in SQLite.`, autoTone);
 }
 function clearVaultFields() {
   password.value = saltInput.value = labelInput.value = input.value = output.value = file.value = "";
   pqcPubFile.value = pqcKeyFile.value = "";
   pqcPublicKey = null;
   pqcSecretKey = null;
-  usePqc.checked = false;
   lastEncryptedPayload = null;
   saveBtn.disabled = true;
+  copyOutputBtn.disabled = true;
   updateSaltCount();
-  updatePqcStatus("Optional outer layer. Keys stay on this device and are never sent to the server or saved in SQLite.");
-  status.textContent = "";
+  updatePqcStatus("Keys stay strictly on this device and are never sent to the server or saved in SQLite.", "info");
+  setStatus(status, "");
 }
-function showLogin(message = "") {
+function showLogin(message = "", tone = "warning") {
   loginView.hidden = false;
   changePwView.hidden = true;
   appView.hidden = true;
@@ -4466,7 +4612,7 @@ function showLogin(message = "") {
   forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
   clearVaultFields();
   savedList.replaceChildren();
-  loginStatus.textContent = message;
+  setStatus(loginStatus, message, tone);
   if (!loginUsername.value) loginUsername.focus();
   else loginPassword.focus();
 }
@@ -4476,7 +4622,7 @@ function showForcePasswordChange(username) {
   appView.hidden = true;
   signedInUser.textContent = username;
   forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
-  forcePwStatus.textContent = "";
+  setStatus(forcePwStatus, "Temporary password active. Set a new password before continuing.", "warning");
   forceCurrentPw.focus();
 }
 function applyDbInfo(info) {
@@ -4499,8 +4645,9 @@ async function showApp(username) {
   changePwView.hidden = true;
   appView.hidden = false;
   signedInUser.textContent = username;
-  settingsStatus.textContent = "";
-  settingsPwStatus.textContent = "";
+  setStatus(settingsStatus, "");
+  setStatus(settingsPwStatus, "");
+  activateTab("tab-crypto");
   await Promise.all([loadSettings(), refreshSavedList()]);
 }
 function handleApiError(err, target) {
@@ -4508,7 +4655,7 @@ function handleApiError(err, target) {
     showForcePasswordChange(signedInUser.textContent || "admin");
     return;
   }
-  target.textContent = err instanceof Error ? err.message : "Request failed.";
+  setStatus(target, err instanceof Error ? err.message : "Request failed.", "error");
 }
 async function loadSettings() {
   try {
@@ -4563,7 +4710,14 @@ async function refreshSavedList() {
   try {
     const items = await api.list(searchInput.value);
     renderSavedList(items);
-    dbStatus.textContent = items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`;
+    if (!searchInput.value.trim()) {
+      savedTabCount.textContent = String(items.length);
+    }
+    setStatus(
+      dbStatus,
+      items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`,
+      "info"
+    );
   } catch (err) {
     savedList.replaceChildren();
     handleApiError(err, dbStatus);
@@ -4575,6 +4729,7 @@ async function loadRecord(id) {
     file.value = "";
     input.value = record.encryption;
     output.value = "";
+    copyOutputBtn.disabled = true;
     lastEncryptedPayload = null;
     saveBtn.disabled = true;
     let isWrapped = false;
@@ -4583,8 +4738,23 @@ async function loadRecord(id) {
     } catch {
       isWrapped = false;
     }
-    status.textContent = isWrapped ? `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.` : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). Enter encryption password and 12-char salt, then click Decrypt.`;
-    dbStatus.textContent = `Loaded "${record.label}".`;
+    if (isWrapped) {
+      setStatus(
+        status,
+        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.`,
+        pqcSecretKey ? "info" : "warning"
+      );
+      setStatus(dbStatus, `Loaded "${record.label}".`, "success");
+    } else {
+      setStatus(
+        status,
+        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`,
+        "warning"
+      );
+      setStatus(dbStatus, `Loaded "${record.label}" (legacy format \u2014 cannot decrypt under VLTQ-only mode).`, "warning");
+    }
+    segWorkspace.open = true;
+    activateTab("tab-crypto");
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
   } catch (err) {
@@ -4593,32 +4763,36 @@ async function loadRecord(id) {
 }
 async function deleteRecord(item) {
   if (!window.confirm(`Delete "${item.label}"? This cannot be undone.`)) return;
-  dbStatus.textContent = "Deleting\u2026";
+  setStatus(dbStatus, "Deleting\u2026", "info");
   try {
     await api.remove(item.id);
     await Promise.all([refreshSavedList(), loadSettings()]);
-    dbStatus.textContent = `Deleted "${item.label}".`;
+    setStatus(dbStatus, `Deleted "${item.label}".`, "success");
   } catch (err) {
     handleApiError(err, dbStatus);
   }
 }
 async function saveToDb() {
   if (!lastEncryptedPayload) {
-    status.textContent = "Encrypt text first before saving to SQLite.";
+    setStatus(status, "Encrypt text first before saving to SQLite.", "warning");
     return;
   }
   const label = labelInput.value.trim();
   if (!label) {
-    status.textContent = "Enter a label before saving to SQLite.";
+    setStatus(status, "Enter a label before saving to SQLite.", "warning");
     labelInput.focus();
     return;
   }
   saveBtn.disabled = true;
-  status.textContent = "Saving\u2026";
+  setStatus(status, "Saving\u2026", "info");
   try {
     const created = await api.create(label, lastEncryptedPayload);
     lastEncryptedPayload = null;
-    status.textContent = `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt, password, and PQC keys were not stored.`;
+    setStatus(
+      status,
+      `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt, password, and PQC keys were not stored.`,
+      "success"
+    );
     await Promise.all([refreshSavedList(), loadSettings()]);
   } catch (err) {
     saveBtn.disabled = false;
@@ -4628,75 +4802,67 @@ async function saveToDb() {
 async function run(encrypting) {
   buttons.forEach((b) => b.disabled = true);
   saveBtn.disabled = true;
+  copyOutputBtn.disabled = true;
   output.value = "";
   lastEncryptedPayload = null;
-  status.textContent = "Working\u2026";
+  setStatus(status, "Working\u2026", "info");
   try {
     const pw = password.value;
     if (!pw) throw new Error("Enter an encryption password.");
     if (encrypting && pw.length < 12) throw new Error("Use a password of at least 12 characters.");
     const salt = saltInput.value;
-    if (encrypting) validateSalt(salt);
-    if (encrypting && usePqc.checked && !pqcPublicKey) {
-      throw new Error("Load a PQC public key (.pub.json) or generate a keypair to wrap with VLTQ.");
+    if (encrypting) {
+      validateSalt(salt);
+      if (!pqcPublicKey) {
+        throw new Error("Load a PQC public key (.pub.json) or generate a keypair. Only VLTQ encryption is allowed.");
+      }
     }
     const f = file.files?.[0];
     if (f) {
       if (f.size > MAX_FILE) throw new Error("Choose a file under 100 MB.");
       const bytes = new Uint8Array(await f.arrayBuffer());
       if (encrypting) {
-        let result = await encrypt(bytes, pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
+        const result = await encryptVltQ(bytes, pw, salt, pqcPublicKey);
         download(result, `${f.name}.vault`);
-        status.textContent = wrapped ? "Encrypted file downloaded (VLTQ wrapping VLT2; salt & PQC keys not embedded)." : "Encrypted file downloaded (VLT2, salt not embedded).";
+        setStatus(status, "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).", "success");
       } else {
-        const wrapped = isVltQ(bytes);
-        let inner = bytes;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This file is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(bytes, pqcSecretKey);
+        if (!isVltQ(bytes)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted files are accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        const result = await decrypt(inner, pw, salt);
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        const result = await decryptVltQ(bytes, pw, salt, pqcSecretKey);
         const name = f.name.endsWith(".vault") ? f.name.slice(0, -6) : `decrypted-${f.name}`;
         download(result, name);
-        status.textContent = wrapped ? "Decrypted VLTQ \u2192 VLT2 file downloaded." : legacy ? "Decrypted legacy VLT1 file." : "Decrypted file downloaded.";
+        setStatus(status, "Decrypted VLTQ file downloaded.", "success");
       }
     } else {
       if (!input.value) throw new Error("Enter some text or choose a file.");
       if (encrypting) {
-        let result = await encrypt(new TextEncoder().encode(input.value), pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
-        const encryptedText = toBase64(result);
+        const encryptedText = toBase64(
+          await encryptVltQ(new TextEncoder().encode(input.value), pw, salt, pqcPublicKey)
+        );
         output.value = encryptedText;
+        copyOutputBtn.disabled = false;
         lastEncryptedPayload = encryptedText;
         saveBtn.disabled = false;
-        status.textContent = wrapped ? "Encrypted (VLTQ wrapping VLT2; salt & PQC keys not embedded). Enter a label and click Save to DB." : "Encrypted (VLT2, salt not embedded). Enter a label and click Save to DB to store it.";
+        setStatus(status, "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.", "success");
       } else {
         const payload = fromBase64(input.value);
-        const wrapped = isVltQ(payload);
-        let inner = payload;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This data is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(payload, pqcSecretKey);
+        if (!isVltQ(payload)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        output.value = new TextDecoder().decode(await decrypt(inner, pw, salt));
-        status.textContent = wrapped ? "Decrypted (VLTQ \u2192 VLT2)." : legacy ? "Decrypted (legacy VLT1 payload \u2014 cannot be stored in SQLite)." : "Decrypted.";
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        output.value = new TextDecoder().decode(await decryptVltQ(payload, pw, salt, pqcSecretKey));
+        copyOutputBtn.disabled = false;
+        setStatus(status, "Decrypted (VLTQ).", "success");
       }
     }
   } catch (err) {
-    status.textContent = err instanceof Error ? err.message : "Something went wrong.";
+    setStatus(status, err instanceof Error ? err.message : "Something went wrong.", "error");
   } finally {
     buttons.forEach((b) => b.disabled = false);
   }
@@ -4706,36 +4872,36 @@ async function handleSignOut() {
     await api.logout();
   } catch {
   }
-  showLogin("Signed out.");
+  showLogin("Signed out.", "info");
 }
 async function submitPasswordChange(currentEl, newEl, confirmEl, submitBtn, statusEl, isForced) {
   const currentPassword = currentEl.value;
   const newPassword = newEl.value;
   const confirmPassword = confirmEl.value;
   if (!currentPassword) {
-    statusEl.textContent = "Enter your current password.";
+    setStatus(statusEl, "Enter your current password.", "error");
     currentEl.focus();
     return;
   }
   if (newPassword.length < MIN_LOGIN_PW) {
-    statusEl.textContent = `New password must be at least ${MIN_LOGIN_PW} characters.`;
+    setStatus(statusEl, `New password must be at least ${MIN_LOGIN_PW} characters.`, "error");
     newEl.focus();
     return;
   }
   if (newPassword !== confirmPassword) {
-    statusEl.textContent = "New password and confirmation do not match.";
+    setStatus(statusEl, "New password and confirmation do not match.", "error");
     confirmEl.focus();
     return;
   }
   submitBtn.disabled = true;
-  statusEl.textContent = "Updating password\u2026";
+  setStatus(statusEl, "Updating password\u2026", "info");
   try {
     const state = await api.changePassword(currentPassword, newPassword);
     currentEl.value = newEl.value = confirmEl.value = "";
     if (isForced) {
       await showApp(state.username || "admin");
     } else {
-      statusEl.textContent = "Login password updated.";
+      setStatus(statusEl, "Login password updated.", "success");
     }
   } catch (err) {
     handleApiError(err, statusEl);
@@ -4748,11 +4914,11 @@ loginForm.onsubmit = async (e) => {
   const username = loginUsername.value.trim();
   const pw = loginPassword.value;
   if (!username || !pw) {
-    loginStatus.textContent = "Enter both username and password.";
+    setStatus(loginStatus, "Enter both username and password.", "error");
     return;
   }
   loginSubmit.disabled = true;
-  loginStatus.textContent = "Signing in\u2026";
+  setStatus(loginStatus, "Signing in\u2026", "info");
   try {
     const state = await api.login(username, pw);
     loginPassword.value = "";
@@ -4762,7 +4928,7 @@ loginForm.onsubmit = async (e) => {
       await showApp(state.username || username);
     }
   } catch (err) {
-    loginStatus.textContent = err instanceof Error ? err.message : "Sign in failed.";
+    setStatus(loginStatus, err instanceof Error ? err.message : "Sign in failed.", "error");
   } finally {
     loginSubmit.disabled = false;
   }
@@ -4794,24 +4960,39 @@ forceLogoutBtn.onclick = () => void handleSignOut();
 buttons[0].onclick = () => void run(true);
 buttons[1].onclick = () => void run(false);
 saveBtn.onclick = () => void saveToDb();
+copyOutputBtn.onclick = async () => {
+  if (!output.value) return;
+  try {
+    await navigator.clipboard.writeText(output.value);
+    setStatus(status, "Result copied to clipboard.", "success");
+  } catch {
+    output.select();
+    setStatus(status, "Select and press Ctrl+C to copy the result.", "warning");
+  }
+};
 genSaltBtn.onclick = () => {
   saltInput.value = generateSalt();
   updateSaltCount();
   saltInput.focus();
   saltInput.select();
-  status.textContent = "Generated 12-character plain-text salt. Save it safely \u2014 it is never stored.";
+  setStatus(status, "Generated 12-character plain-text salt. Save it safely \u2014 it is never stored.", "warning");
 };
 saltInput.oninput = updateSaltCount;
 genPqcKeysBtn.onclick = () => {
   try {
     const kp = generatePqcKeyPair();
-    download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
-    window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
+    const zipBytes = createZip([
+      { name: "vault-pqc.pub.json", data: serializePublicKey(kp.publicKey) },
+      { name: "vault-pqc.key.json", data: serializeSecretKey(kp.secretKey) }
+    ]);
+    download(zipBytes, "vault-pqc-keypair.zip", "application/zip");
     pqcPublicKey = kp.publicKey;
-    usePqc.checked = true;
-    updatePqcStatus("Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!");
+    updatePqcStatus(
+      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc-keypair.zip (contains vault-pqc.pub.json + vault-pqc.key.json). Extract it and store vault-pqc.key.json safely offline!",
+      "warning"
+    );
   } catch (err) {
-    updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.");
+    updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.", "error");
   }
 };
 pqcPubFile.onchange = async () => {
@@ -4823,12 +5004,11 @@ pqcPubFile.onchange = async () => {
   }
   try {
     pqcPublicKey = parsePublicKeyJson(await chosen.text());
-    usePqc.checked = true;
-    updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key loaded." : "No private key loaded."}`);
+    updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key ready." : "Load private key to decrypt."}`, "success");
   } catch (err) {
     pqcPublicKey = null;
     pqcPubFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC public key file.");
+    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC public key file.", "error");
   }
 };
 pqcKeyFile.onchange = async () => {
@@ -4840,11 +5020,11 @@ pqcKeyFile.onchange = async () => {
   }
   try {
     pqcSecretKey = parseSecretKeyJson(await chosen.text());
-    updatePqcStatus(`${pqcPublicKey ? "Public key loaded." : "No public key loaded."} Loaded private key "${chosen.name}".`);
+    updatePqcStatus(`${pqcPublicKey ? "Public key ready." : "Load public key to encrypt."} Loaded private key "${chosen.name}".`, "success");
   } catch (err) {
     pqcSecretKey = null;
     pqcKeyFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC private key file.");
+    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC private key file.", "error");
   }
 };
 refreshBtn.onclick = () => void refreshSavedList();
@@ -4858,18 +5038,18 @@ dbPathForm.onsubmit = async (e) => {
   if (dbPathControls.hidden) return;
   const nextPath = dbPathInput.value.trim();
   if (!nextPath) {
-    settingsStatus.textContent = "Enter a physical SQLite file path.";
+    setStatus(settingsStatus, "Enter a physical SQLite file path.", "error");
     dbPathInput.focus();
     return;
   }
   dbPathApplyBtn.disabled = true;
-  settingsStatus.textContent = "Updating SQLite path\u2026";
+  setStatus(settingsStatus, "Updating SQLite path\u2026", "info");
   try {
     const info = await api.setDbPath(nextPath, dbCopyCurrent.checked);
     dbCopyCurrent.checked = false;
     applyDbInfo(info);
     await refreshSavedList();
-    settingsStatus.textContent = `Active SQLite file switched to ${info.dbPath}`;
+    setStatus(settingsStatus, `Active SQLite file switched to ${info.dbPath}`, "success");
   } catch (err) {
     handleApiError(err, settingsStatus);
   } finally {
@@ -4878,11 +5058,11 @@ dbPathForm.onsubmit = async (e) => {
 };
 exportDbBtn.onclick = async () => {
   exportDbBtn.disabled = true;
-  settingsStatus.textContent = "Exporting\u2026";
+  setStatus(settingsStatus, "Exporting\u2026", "info");
   try {
     const { blob, fileName } = await api.exportDb();
     download(blob, fileName);
-    settingsStatus.textContent = `Exported "${fileName}".`;
+    setStatus(settingsStatus, `Exported "${fileName}".`, "success");
   } catch (err) {
     handleApiError(err, settingsStatus);
   } finally {
@@ -4895,12 +5075,12 @@ importDbFile.onchange = async () => {
   importDbFile.value = "";
   if (!chosen) return;
   importDbBtn.disabled = true;
-  settingsStatus.textContent = "Importing\u2026";
+  setStatus(settingsStatus, "Importing\u2026", "info");
   try {
     const info = await api.importDb(chosen);
     applyDbInfo(info);
     await refreshSavedList();
-    settingsStatus.textContent = `Imported "${chosen.name}" into ${info.dbPath}`;
+    setStatus(settingsStatus, `Imported "${chosen.name}" into ${info.dbPath}`, "success");
   } catch (err) {
     handleApiError(err, settingsStatus);
   } finally {
@@ -4910,7 +5090,7 @@ importDbFile.onchange = async () => {
 async function bootstrap() {
   updateSaltCount();
   if (!window.isSecureContext) {
-    showLogin("Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.");
+    showLogin("Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.", "error");
     loginSubmit.disabled = true;
     return;
   }
@@ -4924,7 +5104,7 @@ async function bootstrap() {
       await showApp(state.username || "admin");
     }
   } catch (err) {
-    showLogin(err instanceof Error ? err.message : "Could not reach Vault backend.");
+    showLogin(err instanceof Error ? err.message : "Could not reach Vault backend.", "error");
   }
 }
 void bootstrap();

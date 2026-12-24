@@ -4,7 +4,7 @@
 //   header = "VLTQ"(4) | version(1)=0x01 | suite(1)=0x01 | kemCtLen(2, BE)=1120 | kemCt(1120) | iv(12)
 // Suite 0x01 = ml_kem768_x25519 (X-Wing hybrid: ML-KEM-768 FIPS 203 + X25519 RFC 7748).
 import { ml_kem768_x25519 } from "@noble/post-quantum/hybrid.js";
-import { type Bytes, fromBase64, isVlt2, toBase64 } from "./crypto.js";
+import { type Bytes, decrypt, encrypt, fromBase64, isVlt2, toBase64 } from "./crypto.js";
 
 const encoder = new TextEncoder();
 const MAGIC_VLTQ = encoder.encode("VLTQ");
@@ -228,4 +228,28 @@ export async function unwrapWithPqc(payload: Bytes, secretKey: Bytes): Promise<B
     throw new Error("Unwrapped PQC payload did not contain a valid inner VLT2 ciphertext.");
   }
   return inner;
+}
+
+// Mandatory end-to-end layered flow: plaintext -> VLT2 -> VLTQ (and reverse only).
+export async function encryptVltQ(
+  data: Bytes,
+  password: string,
+  salt: string,
+  publicKey: Bytes
+): Promise<Bytes> {
+  const innerVlt2 = await encrypt(data, password, salt);
+  return wrapWithPqc(innerVlt2, publicKey);
+}
+
+export async function decryptVltQ(
+  payload: Bytes,
+  password: string,
+  salt: string,
+  secretKey: Bytes
+): Promise<Bytes> {
+  if (!isVltQ(payload)) {
+    throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
+  }
+  const innerVlt2 = await unwrapWithPqc(payload, secretKey);
+  return decrypt(innerVlt2, password, salt);
 }

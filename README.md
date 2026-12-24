@@ -72,10 +72,9 @@ The repo also includes a serverless adapter ([api/index.mjs](api/index.mjs), [se
 
 ## Security Notes
 - **Inner layer (unchanged):** AES-256-GCM, PBKDF2-SHA256 (600,000 iterations), fresh random 12-byte IV per encryption. `VLT2`: `magic(4) | iv(12) | ciphertext+tag`. The 12-character printable ASCII salt is never embedded or stored.
-- **Outer layer (optional on `pqc-layered` branch):** `VLTQ` wraps the `VLT2` result using **X-Wing (`ml_kem768_x25519` — hybrid ML-KEM-768 FIPS 203 + X25519 RFC 7748)** via `@noble/post-quantum`, deriving an outer AES-256-GCM key with HKDF-SHA256 bound to the header via AAD.
+- **Outer layer (mandatory on `pqc-layered` branch):** `VLTQ` wraps the `VLT2` result using **X-Wing (`ml_kem768_x25519` — hybrid ML-KEM-768 FIPS 203 + X25519 RFC 7748)** via `@noble/post-quantum`, deriving an outer AES-256-GCM key with HKDF-SHA256 bound to the header via AAD.
   - Layout: `"VLTQ"(4) | version(1)=1 | suite(1)=1 | kemCtLen(2)=1120 | kemCt(1120) | iv(12) | AES-256-GCM(outerKey, VLT2_bytes)`.
   - Generate a keypair in the UI (`vault-pqc.pub.json` for encrypting, `vault-pqc.key.json` for decrypting). Private keys stay strictly on your device and are never sent to the server or saved in SQLite.
-  - Decrypting `VLTQ` unwraps the outer layer, verifies the inner `VLT2` payload, and then runs standard `VLT2` decryption.
-- Existing `VLT2` payloads remain decrypt-compatible and savable; legacy `VLT1` payloads can still be decrypted locally and are rejected from SQLite.
+  - Only **`VLTQ`** payloads are accepted for encryption, decryption, and SQLite/Turso storage (standalone `VLT2` and legacy `VLT1`/`VLT3` formats are disabled).
 - `vault.db` stores only `id`, `label`, `encryption`, and `encrypted_at`.
 - `C:\ProgramData\Vault` and `C:\Program Files\Vault` are restricted to `BUILTIN\Administrators` and `NT AUTHORITY\SYSTEM`.

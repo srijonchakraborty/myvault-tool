@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Vault: encrypt and decrypt</title>
+  <title>Vault · Post-Quantum Encryption</title>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
 <main>
   <section id="login-view" class="auth-card" aria-labelledby="login-heading">
-    <h1 id="login-heading">Vault</h1>
+    <div class="brand-row">
+      <h1 id="login-heading">Vault</h1>
+      <span class="badge">VLTQ · PQC</span>
+    </div>
     <p class="hint">Sign in to access saved encryptions. Default username is <code>admin</code>.</p>
     <form id="login-form" autocomplete="off">
       <label for="login-username">Username</label>
@@ -22,12 +25,15 @@
       <div class="actions">
         <button id="login-submit" type="submit">Sign in</button>
       </div>
-      <p id="login-status" role="status" class="hint"></p>
+      <p id="login-status" role="status" class="status-banner"></p>
     </form>
   </section>
 
   <section id="change-pw-view" class="auth-card" aria-labelledby="change-pw-heading" hidden>
-    <h1 id="change-pw-heading">Change default password</h1>
+    <div class="brand-row">
+      <h1 id="change-pw-heading">Change default password</h1>
+      <span class="badge">Action Required</span>
+    </div>
     <p class="hint">You must replace the initial password before accessing Vault. Use at least 12 characters.</p>
     <form id="force-pw-form" autocomplete="off">
       <label for="force-current-pw">Current password</label>
@@ -43,15 +49,18 @@
         <button id="force-pw-submit" type="submit">Save &amp; continue</button>
         <button id="force-logout" type="button" class="plain">Sign out</button>
       </div>
-      <p id="force-pw-status" role="status" class="hint"></p>
+      <p id="force-pw-status" role="status" class="status-banner"></p>
     </form>
   </section>
 
   <div id="app-view" hidden>
     <header class="app-header">
       <div>
-        <h1>Vault</h1>
-        <p>Encryption happens on this device. Salt and encryption password are never sent to the server.</p>
+        <div class="brand-row">
+          <h1>Vault</h1>
+          <span class="badge">VLTQ · ML-KEM-768 + X25519</span>
+        </div>
+        <p class="hint">Client-side layered encryption: <code>VLT2</code> wrapped in Hybrid ML-KEM-768 + X25519. Only <code>VLTQ</code> is accepted.</p>
       </div>
       <div class="session-bar">
         <span class="hint">Signed in as <strong id="signed-in-user">admin</strong></span>
@@ -59,121 +68,178 @@
       </div>
     </header>
 
-    <label for="password">Encryption password</label>
-    <input id="password" type="password" autocomplete="off">
+    <nav class="tabs" role="tablist" aria-label="Vault sections">
+      <button id="tab-crypto" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-crypto">Encrypt / Decrypt</button>
+      <button id="tab-saved" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-saved" tabindex="-1">Saved <span id="saved-tab-count" class="tab-count">0</span></button>
+      <button id="tab-settings" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
+    </nav>
 
-    <label for="salt">Salt (exact 12 plain-text characters)</label>
-    <div class="salt-row">
-      <input id="salt" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Exactly 12 characters">
-      <button id="gen-salt" type="button" class="plain">Generate</button>
-      <span id="salt-count" class="hint" aria-live="polite">0/12</span>
-    </div>
-    <p class="hint">Plain text, not masked. Required for new encryptions (VLT2) and never embedded in the output or saved in SQLite.</p>
-
-    <section class="pqc-box" aria-labelledby="pqc-heading">
-      <div class="pqc-header">
-        <strong id="pqc-heading">Post-quantum outer layer (Hybrid ML-KEM-768 + X25519)</strong>
-        <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair</button>
-      </div>
-      <label class="checkbox-row">
-        <input id="use-pqc" type="checkbox">
-        <span>Wrap the VLT2 encrypted result with PQC outer encryption (<code>VLTQ</code>)</span>
-      </label>
-      <div class="pqc-grid">
-        <div>
-          <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, to encrypt)</label>
-          <input id="pqc-pub-file" type="file" accept=".json">
+    <div id="panel-crypto" class="tab-panel" role="tabpanel" aria-labelledby="tab-crypto">
+      <details id="seg-credentials" class="card accordion" open>
+        <summary>
+          <span class="summary-main">Inner layer credentials <code>VLT2</code></span>
+        </summary>
+        <div class="accordion-body">
+          <div class="field-grid">
+            <div>
+              <label for="password">Encryption password</label>
+              <input id="password" type="password" autocomplete="off" placeholder="At least 12 characters">
+            </div>
+            <div>
+              <label for="salt">Salt (exact 12 plain-text characters)</label>
+              <div class="salt-row">
+                <input id="salt" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Exactly 12 characters">
+                <button id="gen-salt" type="button" class="plain small">Generate</button>
+                <span id="salt-count" aria-live="polite">0/12</span>
+              </div>
+            </div>
+          </div>
+          <p class="hint">Plain-text salt is used inside <code>VLTQ</code> and is never embedded in the output or saved in SQLite.</p>
         </div>
-        <div>
-          <label for="pqc-key-file">PQC private key (<code>.key.json</code>, to decrypt)</label>
-          <input id="pqc-key-file" type="file" accept=".json">
+      </details>
+
+      <details id="seg-pqc" class="card accordion pqc-box" open>
+        <summary>
+          <span class="summary-main">
+            Post-quantum outer layer (required)
+            <span class="summary-sub">ML-KEM-768 + X25519</span>
+          </span>
+        </summary>
+        <div class="accordion-body">
+          <div class="card-head">
+            <p class="hint">Hybrid ML-KEM-768 + X25519 (X-Wing). Old <code>VLT1</code> / <code>VLT2</code> formats are disabled.</p>
+            <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair (.zip)</button>
+          </div>
+          <div class="pqc-badges">
+            <span id="pqc-pub-badge" class="key-pill" data-loaded="false">Public key missing</span>
+            <span id="pqc-key-badge" class="key-pill" data-loaded="false">Private key missing</span>
+          </div>
+          <div class="pqc-grid">
+            <div>
+              <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, encrypt)</label>
+              <input id="pqc-pub-file" type="file" accept=".json">
+            </div>
+            <div>
+              <label for="pqc-key-file">PQC private key (<code>.key.json</code>, decrypt)</label>
+              <input id="pqc-key-file" type="file" accept=".json">
+            </div>
+          </div>
+          <p id="pqc-status" role="status" class="status-banner" data-tone="info">Keys stay strictly on this device and are never sent to the server or saved in SQLite.</p>
         </div>
-      </div>
-      <p id="pqc-status" role="status" class="hint">Optional outer layer. Keys stay on this device and are never sent to the server or saved in SQLite.</p>
-    </section>
+      </details>
 
-    <label for="input">Text to encrypt or decrypt</label>
-    <textarea id="input" rows="6" spellcheck="false"></textarea>
+      <details id="seg-workspace" class="card accordion" open>
+        <summary>
+          <span class="summary-main">Encrypt &amp; Decrypt workspace</span>
+        </summary>
+        <div class="accordion-body">
+          <label for="input">Text to encrypt or decrypt</label>
+          <textarea id="input" rows="5" spellcheck="false" placeholder="Enter secret text to encrypt, or paste a VLTQ payload to decrypt…"></textarea>
 
-    <label for="file">Or choose a file (used instead of the text; download only)</label>
-    <input id="file" type="file">
+          <label for="file">Or choose a file (used instead of text; download only)</label>
+          <input id="file" type="file">
 
-    <div class="actions">
-      <button id="enc" type="button">Encrypt</button>
-      <button id="dec" type="button">Decrypt</button>
-      <button id="clear" type="button" class="plain">Clear</button>
-    </div>
-
-    <p id="status" role="status"></p>
-
-    <label for="output">Result</label>
-    <textarea id="output" rows="6" readonly spellcheck="false"></textarea>
-
-    <div class="save-box">
-      <label for="label">Label (to save encrypted text to SQLite)</label>
-      <div class="save-row">
-        <input id="label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Router admin backup">
-        <button id="save" type="button" disabled>Save to DB</button>
-      </div>
-    </div>
-
-    <section class="saved" aria-labelledby="saved-heading">
-      <h2 id="saved-heading">Saved encryptions</h2>
-      <p class="hint">Stores only label, encryption date, and salt-free ciphertext (VLT2 or VLTQ).</p>
-      <div class="toolbar">
-        <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
-        <button id="refresh" type="button" class="plain">Refresh</button>
-      </div>
-      <p id="db-status" role="status" class="hint"></p>
-      <ul id="saved-list" class="saved-list"></ul>
-    </section>
-
-    <details class="settings">
-      <summary>Settings</summary>
-      <p class="settings-current">
-        <strong>SQLite database:</strong> <code id="db-location">Loading…</code>
-        <span id="db-size" class="hint"></span>
-      </p>
-
-      <form id="db-path-form" autocomplete="off">
-        <div id="db-path-controls">
-          <label for="db-path-input">Default physical SQLite path (.db, .sqlite, or .sqlite3)</label>
-          <input id="db-path-input" type="text" spellcheck="false" placeholder="C:\ProgramData\Vault\vault.db" required>
-          <label class="checkbox-row">
-            <input id="db-copy-current" type="checkbox">
-            <span>Copy current database to the new path</span>
-          </label>
           <div class="actions">
-            <button id="db-path-apply" type="submit">Apply path</button>
+            <button id="enc" type="button">Encrypt</button>
+            <button id="dec" type="button" class="plain">Decrypt</button>
+            <button id="clear" type="button" class="plain">Clear</button>
+          </div>
+
+          <p id="status" role="status" class="status-banner"></p>
+
+          <div class="label-row">
+            <label for="output">Result</label>
+            <button id="copy-output" type="button" class="plain small" disabled>Copy result</button>
+          </div>
+          <textarea id="output" rows="5" readonly spellcheck="false" placeholder="Output will appear here…"></textarea>
+
+          <div class="save-box">
+            <label for="label">Label (to save <code>VLTQ</code> ciphertext to SQLite)</label>
+            <div class="save-row">
+              <input id="label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Router admin backup">
+              <button id="save" type="button" disabled>Save to DB</button>
+            </div>
           </div>
         </div>
-        <div class="actions">
-          <button id="export-db" type="button" class="plain">Export .db</button>
-          <button id="import-db" type="button" class="plain">Import .db</button>
+      </details>
+    </div>
+
+    <div id="panel-saved" class="tab-panel" role="tabpanel" aria-labelledby="tab-saved" hidden>
+      <details id="seg-saved" class="card accordion" open>
+        <summary>
+          <span class="summary-main">Saved encryptions <span class="summary-sub">Salt-free VLTQ only</span></span>
+        </summary>
+        <div class="accordion-body">
+          <div class="toolbar">
+            <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
+            <button id="refresh" type="button" class="plain small">Refresh</button>
+          </div>
+          <p id="db-status" role="status" class="status-banner" data-tone="info"></p>
+          <ul id="saved-list" class="saved-list"></ul>
         </div>
-      </form>
-      <input id="import-db-file" type="file" accept=".db,.sqlite,.sqlite3" hidden>
-      <p id="settings-status" role="status" class="hint"></p>
+      </details>
+    </div>
 
-      <hr class="settings-divider">
+    <div id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <details id="seg-storage" class="card accordion" open>
+        <summary>
+          <span class="summary-main">SQLite storage</span>
+        </summary>
+        <div class="accordion-body">
+          <p class="settings-current">
+            <strong>SQLite database:</strong> <code id="db-location">Loading…</code>
+            <span id="db-size" class="hint"></span>
+          </p>
 
-      <form id="settings-pw-form" autocomplete="off">
-        <h3>Change login password</h3>
-        <label for="settings-current-pw">Current password</label>
-        <input id="settings-current-pw" type="password" autocomplete="current-password" required>
-
-        <label for="settings-new-pw">New password (min 12 characters)</label>
-        <input id="settings-new-pw" type="password" autocomplete="new-password" minlength="12" required>
-
-        <label for="settings-confirm-pw">Confirm new password</label>
-        <input id="settings-confirm-pw" type="password" autocomplete="new-password" minlength="12" required>
-
-        <div class="actions">
-          <button id="settings-pw-submit" type="submit" class="plain">Update password</button>
+          <form id="db-path-form" autocomplete="off">
+            <div id="db-path-controls">
+              <label for="db-path-input">Default physical SQLite path (.db, .sqlite, or .sqlite3)</label>
+              <input id="db-path-input" type="text" spellcheck="false" placeholder="C:\ProgramData\Vault\vault.db" required>
+              <label class="checkbox-row">
+                <input id="db-copy-current" type="checkbox">
+                <span>Copy current database to the new path</span>
+              </label>
+              <div class="actions">
+                <button id="db-path-apply" type="submit">Apply path</button>
+              </div>
+            </div>
+            <div class="actions">
+              <button id="export-db" type="button" class="plain">Export .db</button>
+              <button id="import-db" type="button" class="plain">Import .db</button>
+            </div>
+          </form>
+          <input id="import-db-file" type="file" accept=".db,.sqlite,.sqlite3" hidden>
+          <p id="settings-status" role="status" class="status-banner"></p>
         </div>
-        <p id="settings-pw-status" role="status" class="hint"></p>
-      </form>
-    </details>
+      </details>
+
+      <details id="seg-account" class="card accordion" open>
+        <summary>
+          <span class="summary-main">Account &amp; password</span>
+        </summary>
+        <div class="accordion-body">
+          <form id="settings-pw-form" autocomplete="off">
+            <div class="field-grid">
+              <div>
+                <label for="settings-current-pw">Current password</label>
+                <input id="settings-current-pw" type="password" autocomplete="current-password" required>
+              </div>
+              <div>
+                <label for="settings-new-pw">New password (min 12 chars)</label>
+                <input id="settings-new-pw" type="password" autocomplete="new-password" minlength="12" required>
+              </div>
+            </div>
+            <label for="settings-confirm-pw">Confirm new password</label>
+            <input id="settings-confirm-pw" type="password" autocomplete="new-password" minlength="12" required>
+
+            <div class="actions">
+              <button id="settings-pw-submit" type="submit" class="plain">Update password</button>
+            </div>
+            <p id="settings-pw-status" role="status" class="status-banner"></p>
+          </form>
+        </div>
+      </details>
+    </div>
   </div>
 </main>
 </body>
