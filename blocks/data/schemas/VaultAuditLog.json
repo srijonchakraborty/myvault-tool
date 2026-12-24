@@ -1,0 +1,16 @@
+{
+  "schemaName": "VaultAuditLog",
+  "collectionName": "VaultAuditLogs",
+  "schemaType": 1,
+  "fields": [
+    { "name": "action", "type": "String", "isArray": false },
+    { "name": "outcome", "type": "String", "isArray": false },
+    { "name": "resourceType", "type": "String", "isArray": false },
+    { "name": "resourceId", "type": "String", "isArray": false },
+    { "name": "mfaVerified", "type": "Boolean", "isArray": false },
+    { "name": "reason", "type": "String", "isArray": false },
+    { "name": "requestId", "type": "String", "isArray": false },
+    { "name": "actorUserId", "type": "String", "isArray": false },
+    { "name": "occurredAt", "type": "DateTime", "isArray": false }
+  ]
+}

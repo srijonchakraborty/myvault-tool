@@ -1,0 +1,7 @@
+{
+  "name": "Vault Audit Trail",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [{ "method": "POST", "path": "/vault/audit/list" }],
+  "tags": ["vault", "audit"]
+}

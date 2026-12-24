@@ -1,0 +1,12 @@
+{
+  "name": "Vault MFA Step-Up Guard",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/mfa" },
+    { "method": "POST", "path": "/vault/mfa/status" },
+    { "method": "POST", "path": "/vault/mfa/challenge" },
+    { "method": "POST", "path": "/vault/mfa/verify" }
+  ],
+  "tags": ["vault", "mfa", "security"]
+}

@@ -1,0 +1,11 @@
+{
+  "instance": {
+    "name": "selise-cloud",
+    "apiBaseUrl": "https://api.seliseblocks.com",
+    "apiKey": "d7e5554c758541db8a18694b64ef423d",
+    "osBaseUrl": "https://os.seliseblocks.com"
+  },
+  "project": {
+    "tenantId": "D3624fe80c197453893d2dbc478e8e76d"
+  }
+}

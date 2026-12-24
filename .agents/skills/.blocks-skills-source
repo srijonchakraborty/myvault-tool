@@ -1,0 +1,7 @@
+repo=https://github.com/SELISEdigitalplatforms/blocks-skills.git
+ref=main
+commit=d6cc74dc36e70ff8b561bd3fdbd69ef11422fbed
+skills=blocks-bootstrap blocks-captcha blocks-data-gateway-configuration blocks-data-gateway-crud blocks-data-storage blocks-frontend-local-https blocks-functions blocks-iam-access-control blocks-iam-account blocks-iam-mfa blocks-iam-organizations blocks-iam-sso-oidc-configuration blocks-iam-sso-oidc-implementation blocks-iam-users blocks-localization-configuration blocks-localization-implementation blocks-mail blocks-notification blocks-notifier blocks-proxy blocks-release-deployment blocks-secrets blocks-storage-configuration blocks-workflow 
+agents=antigravity 
+skill_fronts=
+instruction_fronts=

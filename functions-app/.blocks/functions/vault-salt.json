@@ -1,0 +1,7 @@
+{
+  "name": "Vault Salt Generator",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [{ "method": "POST", "path": "/vault/salt/generate" }],
+  "tags": ["vault", "crypto"]
+}

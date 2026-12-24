@@ -1,0 +1,18 @@
+{
+  "schemaName": "VaultKeyPair",
+  "collectionName": "VaultKeyPairs",
+  "schemaType": 1,
+  "fields": [
+    { "name": "label", "type": "String", "isArray": false },
+    { "name": "suite", "type": "String", "isArray": false },
+    { "name": "version", "type": "Int", "isArray": false },
+    { "name": "keyFingerprint", "type": "String", "isArray": false },
+    { "name": "publicKeyJson", "type": "String", "isArray": false },
+    { "name": "envelopeRef", "type": "String", "isArray": false },
+    { "name": "hasPassphraseLayer", "type": "Boolean", "isArray": false },
+    { "name": "kekId", "type": "String", "isArray": false },
+    { "name": "status", "type": "String", "isArray": false },
+    { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "createdAt", "type": "DateTime", "isArray": false }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Vault Private File Storage",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/files" },
+    { "method": "POST", "path": "/vault/files/list" },
+    { "method": "POST", "path": "/vault/files/upload" },
+    { "method": "POST", "path": "/vault/files/download" },
+    { "method": "POST", "path": "/vault/files/delete" }
+  ],
+  "bodyLimitBytes": 10485760,
+  "tags": ["vault", "files", "storage", "mfa"]
+}

@@ -1,0 +1,94 @@
+// Caller identity, secret loading, and safe error helpers for Mr. Vault Functions.
+import { fromBase64, zeroize } from "./crypto.js";
+
+export const SECRET_MASTER_KEK = "VAULT_KEY_ENCRYPTION_MASTER_KEY";
+export const SECRET_MFA_GRANT = "VAULT_MFA_GRANT_SECRET";
+
+export interface AuthenticatedUser {
+  userId: string;
+  email: string;
+  userName: string;
+  displayName: string;
+  tenantId: string;
+  organizationId: string;
+  roles: readonly string[];
+  impersonated: boolean;
+}
+
+export function requireUser(ctx: FnContext): AuthenticatedUser {
+  const user = ctx.user;
+  if (!user || !user.isAuthenticated || !user.userId) {
+    ctx.throwError(
+      401,
+      "FN_NO_TOKEN",
+      "Sign in to access Mr. Vault.",
+      "Authenticate through hosted SSO/OIDC before calling this endpoint."
+    );
+  }
+  return {
+    userId: user.userId,
+    email: user.email || "",
+    userName: user.userName || "",
+    displayName: user.displayName || user.email || user.userName || "Vault user",
+    tenantId: user.tenantId || ctx.tenantId,
+    organizationId: user.organizationId || "default",
+    roles: user.roles || [],
+    impersonated: Boolean(user.impersonated),
+  };
+}
+
+export function assertOwner(ctx: FnContext, recordOwnerId: unknown, callerUserId: string, resourceName: string): void {
+  if (typeof recordOwnerId !== "string" || recordOwnerId !== callerUserId) {
+    ctx.throwError(
+      404,
+      "VAULT_NOT_FOUND",
+      `${resourceName} not found.`,
+      "Verify the resource ID belongs to the signed-in user."
+    );
+  }
+}
+
+export async function getRequiredSecretBytes(ctx: FnContext, name: string, expectedLen = 32): Promise<Uint8Array<ArrayBuffer>> {
+  let raw = "";
+  try {
+    raw = await ctx.secrets.get(name);
+  } catch {
+    ctx.throwError(
+      503,
+      "VAULT_SECRET_MISSING",
+      `Required backend secret "${name}" is not configured.`,
+      "Provision the secret via `blocks secrets set` and allow it with `blocks logic function secrets allow`."
+    );
+  }
+  const bytes = fromBase64(raw.trim());
+  if (bytes.length !== expectedLen) {
+    zeroize(bytes);
+    ctx.throwError(
+      503,
+      "VAULT_SECRET_INVALID",
+      `Backend secret "${name}" has an invalid length.`,
+      `Store a base64-encoded ${expectedLen}-byte random value.`
+    );
+  }
+  return bytes;
+}
+
+export function asInputObject(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return {};
+  }
+  return input as Record<string, unknown>;
+}
+
+export function resolveAction(ctx: FnContext, input: Record<string, unknown>, defaultAction = ""): string {
+  const path = ctx.request.path.replace(/\/+$/, "");
+  const parts = path.split("/").filter(Boolean);
+  const last = parts[parts.length - 1] || "";
+  if (typeof input.action === "string" && input.action.trim()) {
+    return input.action.trim().toLowerCase();
+  }
+  if (last && !["vault-mfa", "vault-keys", "vault-entries", "vault-files", "vault-audit", "vault-salt", "mfa", "keys", "entries", "files", "audit", "salt"].includes(last)) {
+    return last.toLowerCase();
+  }
+  return defaultAction;
+}

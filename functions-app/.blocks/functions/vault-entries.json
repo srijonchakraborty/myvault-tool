@@ -1,0 +1,13 @@
+{
+  "name": "Vault Entries CRUD",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/entries" },
+    { "method": "POST", "path": "/vault/entries/list" },
+    { "method": "POST", "path": "/vault/entries/get" },
+    { "method": "POST", "path": "/vault/entries/delete" }
+  ],
+  "bodyLimitBytes": 2097152,
+  "tags": ["vault", "entries", "mfa"]
+}

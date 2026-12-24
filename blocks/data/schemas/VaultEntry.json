@@ -1,0 +1,15 @@
+{
+  "schemaName": "VaultEntry",
+  "collectionName": "VaultEntries",
+  "schemaType": 1,
+  "fields": [
+    { "name": "label", "type": "String", "isArray": false },
+    { "name": "encryption", "type": "String", "isArray": false },
+    { "name": "format", "type": "String", "isArray": false },
+    { "name": "suite", "type": "String", "isArray": false },
+    { "name": "keyPairId", "type": "String", "isArray": false },
+    { "name": "keyFingerprint", "type": "String", "isArray": false },
+    { "name": "encryptedAt", "type": "DateTime", "isArray": false },
+    { "name": "ownerUserId", "type": "String", "isArray": false }
+  ]
+}

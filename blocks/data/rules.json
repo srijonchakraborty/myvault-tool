@@ -1,0 +1,300 @@
+{
+  "security": [
+    { "schemaName": "VaultEntry", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultEntry", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultEntry", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultEntry", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
+    { "schemaName": "VaultKeyPair", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultKeyPair", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultKeyPair", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultKeyPair", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
+    { "schemaName": "VaultFile", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultFile", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultFile", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultFile", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
+    { "schemaName": "VaultAuditLog", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultAuditLog", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultAuditLog", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultAuditLog", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] }
+  ],
+  "policies": [
+    {
+      "schemaName": "VaultEntry",
+      "policyName": "vault-entry-owner-read",
+      "policyDescription": "Users read only VaultEntry rows they created",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultEntry",
+      "policyName": "vault-entry-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultEntry rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultEntry",
+      "policyName": "vault-entry-owner-edit",
+      "policyDescription": "Users edit only VaultEntry rows they created",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultEntry",
+      "policyName": "vault-entry-owner-delete",
+      "policyDescription": "Users delete only VaultEntry rows they created",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultKeyPair",
+      "policyName": "vault-keypair-owner-read",
+      "policyDescription": "Users read only VaultKeyPair rows they created",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultKeyPair",
+      "policyName": "vault-keypair-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultKeyPair rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultKeyPair",
+      "policyName": "vault-keypair-owner-edit",
+      "policyDescription": "Users edit only VaultKeyPair rows they created",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultKeyPair",
+      "policyName": "vault-keypair-owner-delete",
+      "policyDescription": "Users delete only VaultKeyPair rows they created",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultFile",
+      "policyName": "vault-file-owner-read",
+      "policyDescription": "Users read only VaultFile metadata rows they created",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultFile",
+      "policyName": "vault-file-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultFile metadata rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultFile",
+      "policyName": "vault-file-owner-edit",
+      "policyDescription": "Users edit only VaultFile metadata rows they created",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultFile",
+      "policyName": "vault-file-owner-delete",
+      "policyDescription": "Users delete only VaultFile metadata rows they created",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultAuditLog",
+      "policyName": "vault-audit-owner-read",
+      "policyDescription": "Users read only their own VaultAuditLog records",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultAuditLog",
+      "policyName": "vault-audit-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can append VaultAuditLog records",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultAuditLog",
+      "policyName": "vault-audit-deny-edit",
+      "policyDescription": "Audit logs are append-only; deny all edits",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 100,
+      "isAllowPolicy": false,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultAuditLog",
+      "policyName": "vault-audit-deny-delete",
+      "policyDescription": "Audit logs are append-only; deny all deletes",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 100,
+      "isAllowPolicy": false,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    }
+  ]
+}

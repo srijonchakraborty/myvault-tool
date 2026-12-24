@@ -1,0 +1,14 @@
+{
+  "name": "Vault PQC Keystore",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/keys" },
+    { "method": "POST", "path": "/vault/keys/list" },
+    { "method": "POST", "path": "/vault/keys/generate" },
+    { "method": "POST", "path": "/vault/keys/import" },
+    { "method": "POST", "path": "/vault/keys/revoke" },
+    { "method": "POST", "path": "/vault/keys/export" }
+  ],
+  "tags": ["vault", "keys", "crypto", "mfa"]
+}

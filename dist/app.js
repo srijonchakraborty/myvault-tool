@@ -1,4539 +1,2284 @@
-// src/api.ts
-var ApiError = class extends Error {
-  status;
-  code;
-  constructor(message, status2, code) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status2;
-    this.code = code;
+// node_modules/@seliseblocks/client/dist/auth/auth-client.js
+var BlocksAuthenticationClient = class {
+  clientConfig;
+  fetchImpl;
+  constructor(clientConfig, fetchImpl = globalThis.fetch?.bind(globalThis)) {
+    this.clientConfig = clientConfig;
+    this.fetchImpl = fetchImpl;
+    if (!this.fetchImpl)
+      throw new Error("Blocks client requires fetch.");
   }
-};
-var VaultApi = class {
-  csrfToken = null;
-  onUnauthorized;
-  constructor(onUnauthorized) {
-    this.onUnauthorized = onUnauthorized;
+  /**
+   * What: discovers tenant login options through `GET /iam/v4/auth/login-options`.
+   * Why: login screens need to know which login methods the tenant supports before rendering controls.
+   * How: call it before showing your login UI; it is public and still sends `x-blocks-key`.
+   */
+  loginOptions() {
+    return this.json("/iam/v4/auth/login-options", { auth: false });
   }
-  setCsrf(token) {
-    this.csrfToken = token || null;
-  }
-  async requestJson(path, options = {}) {
-    const method = options.method || "GET";
-    const headers = {};
-    if (options.body !== void 0) {
-      headers["Content-Type"] = "application/json";
-    }
-    if (options.csrf && this.csrfToken) {
-      headers["X-CSRF-Token"] = this.csrfToken;
-    }
-    const res = await fetch(`api${path}`, {
-      method,
-      headers,
-      credentials: "same-origin",
-      body: options.body !== void 0 ? JSON.stringify(options.body) : void 0
+  /**
+   * What: executes username/password login through `POST /iam/v4/auth/login`.
+   * Why: apps that own their login UI need a direct AuthController login call.
+   * How: pass IAM's expected login payload; the SDK returns IAM's response as-is and does not store tokens.
+   */
+  login(request) {
+    return this.json("/iam/v4/auth/login", {
+      auth: false,
+      body: request
     });
-    let payload = {};
-    const ct = res.headers.get("content-type") || "";
-    if (ct.includes("application/json")) {
-      payload = await res.json();
-    }
-    if (!res.ok) {
-      if (res.status === 401 && options.notifyAuth !== false) {
-        this.csrfToken = null;
-        this.onUnauthorized?.();
-      }
-      const message = typeof payload.error === "string" ? payload.error : `Request failed (${res.status}).`;
-      const code = typeof payload.code === "string" ? payload.code : void 0;
-      throw new ApiError(message, res.status, code);
-    }
-    return payload;
   }
-  async me() {
-    const state = await this.requestJson("/auth/me", { notifyAuth: false });
-    this.setCsrf(state.csrfToken);
-    return state;
-  }
-  async login(username, password2) {
-    const state = await this.requestJson("/auth/login", {
-      method: "POST",
-      body: { username, password: password2 },
-      notifyAuth: false
+  /**
+   * What: starts social login through `GET /iam/v4/auth/social/initiate`.
+   * Why: custom login screens may offer social providers while keeping the app in charge of UI.
+   * How: provide the public browser client id and redirect URI, then follow IAM's returned social-login response.
+   */
+  socialInitiate(clientId, redirectUri) {
+    return this.json("/iam/v4/auth/social/initiate", {
+      auth: false,
+      query: { clientId, redirectUri }
     });
-    this.setCsrf(state.csrfToken);
-    return state;
   }
-  async logout() {
-    try {
-      await this.requestJson("/auth/logout", {
-        method: "POST",
-        csrf: true,
-        notifyAuth: false
+  /**
+   * What: completes social login through `POST /iam/v4/auth/social/callback`.
+   * Why: the app receives the provider callback but IAM owns the token/session response contract.
+   * How: pass the callback payload your app received; store returned tokens in your app layer if IAM returns tokens.
+   */
+  socialCallback(request) {
+    return this.json("/iam/v4/auth/social/callback", {
+      auth: false,
+      body: request
+    });
+  }
+  /**
+   * What: refreshes an AuthController token through `POST /iam/v4/auth/refresh`.
+   * Why: direct AuthController sessions refresh through AuthController instead of the OIDC token endpoint.
+   * How: pass the refresh payload your app owns; the SDK does not read or write token storage.
+   */
+  refresh(request = {}) {
+    return this.json("/iam/v4/auth/refresh", {
+      auth: false,
+      body: request
+    });
+  }
+  /**
+   * What: switches the active organization through `POST /iam/v4/auth/switch-org`.
+   * Why: multi-organization users need a new IAM response for the selected organization context.
+   * How: pass `organizationId` (sent as IAM's `organization_id`). IAM reads the refresh token from the session
+   * cookie, so call it from a browser session; then replace app-owned session state with the response if needed.
+   */
+  switchOrganization(request) {
+    const { organizationId, refreshToken: _unused, ...rest } = request;
+    return this.json("/iam/v4/auth/switch-org", {
+      body: { ...rest, organization_id: rest.organization_id ?? organizationId }
+    });
+  }
+  /**
+   * What: reads OIDC-style current-user info through `GET /iam/v4/auth/me`.
+   * Why: apps may need profile claims from AuthController, separate from full IAM `iam.me()`.
+   * How: call after `accessToken` is available on `createBlocksClient`.
+   */
+  userInfo() {
+    return this.json("/iam/v4/auth/me");
+  }
+  /**
+   * What: logs out the current session through `POST /iam/v4/auth/logout`.
+   * Why: the app can ask IAM to invalidate the current session/refresh token while clearing its own local state.
+   * How: pass IAM's logout payload, commonly including `refreshToken`.
+   */
+  logout(request = {}) {
+    return this.json("/iam/v4/auth/logout", { body: request });
+  }
+  /**
+   * What: logs out all supported sessions through `POST /iam/v4/auth/logout-all`.
+   * Why: security-sensitive apps may offer a sign-out-everywhere action.
+   * How: pass IAM's logout-all payload and clear app-owned session state after success.
+   */
+  logoutAll(request = {}) {
+    return this.json("/iam/v4/auth/logout-all", { body: request });
+  }
+  /**
+   * What: registers a user through `POST /iam/v4/auth/signup`.
+   * Why: apps may own their signup page while IAM owns account creation rules.
+   * How: send IAM's signup payload and render IAM's response/errors directly.
+   */
+  signup(request) {
+    return this.json("/iam/v4/auth/signup", { auth: false, body: request });
+  }
+  /**
+   * What: starts account/password recovery through `POST /iam/v4/auth/recover`.
+   * Why: apps need a public recovery entry point.
+   * How: pass the email or recovery payload IAM expects and return IAM's response to the UI.
+   */
+  recover(request) {
+    return this.json("/iam/v4/auth/recover", { auth: false, body: request });
+  }
+  /**
+   * What: completes password reset through `POST /iam/v4/auth/reset-password`.
+   * Why: IAM owns reset-token validation and password policy enforcement.
+   * How: pass the reset payload from your reset form and show IAM's response/errors.
+   */
+  resetPassword(request) {
+    return this.json("/iam/v4/auth/reset-password", { auth: false, body: request });
+  }
+  /**
+   * What: changes password through `POST /iam/v4/auth/change-password`.
+   * Why: authenticated users need an account-security action inside your app.
+   * How: pass IAM's change-password payload after an access token is available.
+   */
+  changePassword(request) {
+    return this.json("/iam/v4/auth/change-password", { body: request });
+  }
+  /**
+   * What: activates an account through `POST /iam/v4/auth/activate`.
+   * Why: signup or invitation flows may require an activation step.
+   * How: pass the activation code/token payload IAM expects.
+   */
+  activate(request) {
+    return this.json("/iam/v4/auth/activate", { auth: false, body: request });
+  }
+  /**
+   * What: requests another activation message through `POST /iam/v4/auth/resend-activation`.
+   * Why: users may need a new activation link/code.
+   * How: pass IAM's resend payload; this call uses the active bearer token when configured.
+   */
+  resendActivation(request) {
+    return this.json("/iam/v4/auth/resend-activation", { body: request });
+  }
+  /**
+   * What: validates an activation payload through `POST /iam/v4/auth/validate-activation`.
+   * Why: apps can check activation state before committing the final activation UI step.
+   * How: pass the activation validation payload and render IAM's response.
+   */
+  validateActivation(request) {
+    return this.json("/iam/v4/auth/validate-activation", { auth: false, body: request });
+  }
+  idp = {
+    /**
+     * What: starts the Blocks IAM IdP-controller browser/provider flow through `GET /iam/v4/idp/initiate`.
+     * Why: hosted login should rely on IAM's IdP controller instead of manually constructing `oidc/authorize`.
+     * How: pass optional `clientId`, `redirectUri`, or `forwardedTo`; otherwise the SDK uses `createBlocksClient().oidc` defaults and returns IAM's redirect response.
+     */
+    initiate: (request = {}) => {
+      const oidc = this.oidcDefaults;
+      return this.json("/iam/v4/idp/initiate", {
+        auth: false,
+        query: {
+          clientId: request.clientId ?? oidc.clientId,
+          forwardedTo: request.forwardedTo,
+          redirectUri: request.redirectUri ?? oidc.redirectUri
+        }
       });
-    } finally {
-      this.csrfToken = null;
+    },
+    /**
+     * What: starts hosted login and redirects the browser to IAM's returned provider URL.
+     * Why: browser apps often need one call that handles initiate plus navigation.
+     * How: call it from a login button handler; the function throws if IAM does not return `redirect_uri`.
+     */
+    redirectToProvider: async (request = {}) => {
+      const response = await this.idp.initiate(request);
+      const redirectUri = response.redirect_uri ?? response.redirectUri;
+      if (!redirectUri)
+        throw new Error("Blocks IdP initiate response did not include redirect_uri.");
+      window.location.assign(redirectUri);
+    },
+    /**
+     * What: completes the Blocks IAM IdP-controller callback through `GET /iam/v4/idp/callback`.
+     * Why: IAM owns the hosted callback contract and returns the auth response shape.
+     * How: pass `window.location.href` or an object with `code`, `state`, and optional OIDC error fields; store the returned tokens in your app layer if IAM returns tokens.
+     */
+    callback: (callback) => {
+      const params = typeof callback === "string" ? callbackParams(callback) : callback;
+      return this.json("/iam/v4/idp/callback", {
+        auth: false,
+        query: {
+          code: params.code,
+          error: params.error,
+          error_description: params.error_description,
+          state: params.state
+        }
+      });
+    },
+    /**
+     * What: reads public UI configuration from `GET /iam/v4/idp/oidc-ui-config`.
+     * Why: hosted auth pages may need tenant login settings such as captcha or UI config before authentication.
+     * How: call before rendering hosted-auth support UI; the SDK returns IAM's response body without reshaping.
+     */
+    uiConfig: () => this.json("/iam/v4/idp/oidc-ui-config", { auth: false })
+  };
+  oidc = {
+    /**
+     * What: refreshes an OIDC-flow token through `POST /iam/v4/oidc/token` with `grant_type=refresh_token`.
+     * Why: hosted IdP login relies on IdPController for browser login, but token refresh still belongs to the OIDC token endpoint.
+     * How: pass the refresh token your app owns; the SDK always sends `client_id` from the request or client OIDC config and returns IAM's token response without storing it.
+     */
+    refreshToken: (request = {}) => {
+      const clientId = request.clientId ?? this.clientConfig.oidc?.clientId;
+      if (!clientId)
+        throw new Error("Blocks OIDC clientId is required for refreshToken.");
+      return this.form("/iam/v4/oidc/token", {
+        client_id: clientId,
+        grant_type: "refresh_token",
+        refresh_token: request.refreshToken,
+        scope: request.scope
+      });
+    },
+    /**
+     * What: requests a machine token through `POST /iam/v4/oidc/token` with `grant_type=client_credentials`.
+     * Why: backend jobs or trusted server-side adapters may need service access to Blocks APIs.
+     * How: call only outside public browser code because it requires `clientSecret`.
+     */
+    clientCredentials: (request) => this.form("/iam/v4/oidc/token", {
+      client_id: request.clientId,
+      client_secret: request.clientSecret,
+      grant_type: "client_credentials",
+      scope: request.scope
+    })
+  };
+  identityProviders = {
+    /**
+     * What: lists configured identity providers through `GET /iam/v4/auth/identity-providers`.
+     * Why: admin UI can show available IdP configurations.
+     * How: call with a type parameter when your app has a specific response model.
+     */
+    list: () => this.json("/iam/v4/auth/identity-providers"),
+    /**
+     * What: reads one identity provider through `GET /iam/v4/auth/identity-providers/{id}`.
+     * Why: admin UI needs one record before edit/detail rendering.
+     * How: pass the IdP id from IAM.
+     */
+    get: (id) => this.json(`/iam/v4/auth/identity-providers/${encodeURIComponent(id)}`),
+    /**
+     * What: creates an identity provider through `POST /iam/v4/auth/identity-providers`.
+     * Why: authorized apps can configure tenant IdP options.
+     * How: pass IAM's IdP payload and receive IAM's response as-is.
+     */
+    create: (request) => this.json("/iam/v4/auth/identity-providers", { body: request }),
+    /**
+     * What: updates an identity provider through `PUT /iam/v4/auth/identity-providers/{id}`.
+     * Why: authorized apps can edit tenant IdP options.
+     * How: pass the IdP id and IAM's update payload.
+     */
+    update: (id, request) => this.json(`/iam/v4/auth/identity-providers/${encodeURIComponent(id)}`, {
+      body: request,
+      method: "PUT"
+    }),
+    /**
+     * What: changes identity-provider status through `PATCH /iam/v4/auth/identity-providers/{id}/status`.
+     * Why: admin UI can enable or disable an IdP without editing the whole configuration.
+     * How: pass the IdP id and status payload IAM expects.
+     */
+    updateStatus: (id, request) => this.json(`/iam/v4/auth/identity-providers/${encodeURIComponent(id)}/status`, {
+      body: request,
+      method: "PATCH"
+    }),
+    /**
+     * What: deletes an identity provider through `DELETE /iam/v4/auth/identity-providers/{id}`.
+     * Why: admin UI can remove tenant IdP configuration.
+     * How: pass the IdP id; IAM decides whether deletion is allowed.
+     */
+    delete: (id) => this.json(`/iam/v4/auth/identity-providers/${encodeURIComponent(id)}`, { method: "DELETE" })
+  };
+  config = {
+    /**
+     * What: reads auth configuration through `GET /iam/v4/auth/config`.
+     * Why: admin/settings UI can render current AuthController configuration.
+     * How: call after an authorized token is available.
+     */
+    get: () => this.json("/iam/v4/auth/config"),
+    /**
+     * What: saves auth configuration through `POST /iam/v4/auth/config`.
+     * Why: admin/settings UI can update AuthController behavior.
+     * How: pass IAM's config payload and receive IAM's response as-is.
+     */
+    update: (request) => this.json("/iam/v4/auth/config", { body: request })
+  };
+  userCodes = {
+    /**
+     * What: lists user codes through `GET /iam/v4/auth/user-codes`.
+     * Why: apps using user-code auth/admin flows can show existing generated codes.
+     * How: call from an authorized surface.
+     */
+    list: () => this.json("/iam/v4/auth/user-codes"),
+    /**
+     * What: generates a user code through `POST /iam/v4/auth/user-codes`.
+     * Why: apps using user-code flows need IAM to create the code.
+     * How: pass IAM's generation payload.
+     */
+    generate: (request) => this.json("/iam/v4/auth/user-codes", { body: request })
+  };
+  clientCredentials = {
+    /**
+     * What: lists client credentials through `GET /iam/v4/auth/client-credentials`.
+     * Why: authorized admin UIs can manage service credentials.
+     * How: call from a trusted/authorized management surface.
+     */
+    list: () => this.json("/iam/v4/auth/client-credentials"),
+    /**
+     * What: creates or updates client credentials through `POST /iam/v4/auth/client-credentials`.
+     * Why: authorized admin UIs can provision service credentials.
+     * How: pass IAM's credential payload; do not expose generated secrets in public UI longer than necessary.
+     */
+    save: (request) => this.json("/iam/v4/auth/client-credentials", { body: request }),
+    /**
+     * What: deletes a client credential through `DELETE /iam/v4/auth/client-credentials/{id}`.
+     * Why: authorized admin UIs can revoke service credentials.
+     * How: pass the credential id from IAM.
+     */
+    delete: (id) => this.json(`/iam/v4/auth/client-credentials/${encodeURIComponent(id)}`, { method: "DELETE" })
+  };
+  /**
+   * What: resolves the caller-owned bearer token configured on `createBlocksClient`.
+   * Why: the SDK must not own browser sessions or token storage, but protected API calls still need the active token.
+   * How: provide `accessToken` as a string or callback in client config; call this when adapters need to inspect the resolved token.
+   */
+  async accessToken() {
+    return typeof this.clientConfig.accessToken === "function" ? await this.clientConfig.accessToken() : this.clientConfig.accessToken;
+  }
+  /**
+   * What: validates the current session against IAM through `GET /iam/v4/auth/me`.
+   * Why: a caller-owned `accessToken` may be absent by design -- IAM's hosted IdP flow sets the
+   * session as a Secure, httpOnly cookie by default, so checking for a local token would report
+   * "signed out" even when the browser holds a valid session cookie. IAM is the source of truth.
+   * How: checks the raw response status rather than `userInfo()` -- `json()` intentionally never
+   * throws on non-2xx (auth endpoints can return protocol-shaped error bodies), so a 401 there
+   * would otherwise resolve as if the call had succeeded.
+   */
+  async isAuthenticated() {
+    try {
+      const response = await this.raw("/iam/v4/auth/me", { method: "GET" });
+      return response.ok;
+    } catch {
+      return false;
     }
   }
-  async changePassword(currentPassword, newPassword) {
-    const state = await this.requestJson("/auth/change-password", {
-      method: "POST",
-      body: { currentPassword, newPassword },
-      csrf: true,
-      notifyAuth: false
+  /**
+   * What: sends a JSON Auth/IdPController request and returns the parsed response body.
+   * Why: auth endpoints can return protocol-shaped errors, so this layer intentionally does not reshape non-2xx bodies.
+   * How: SDK methods call this with the exact IAM route, method, query, and payload.
+   */
+  async json(path, options = {}) {
+    const response = await this.raw(path, {
+      auth: options.auth,
+      body: options.body === void 0 ? void 0 : JSON.stringify(options.body),
+      headers: options.body === void 0 ? void 0 : { "Content-Type": "application/json" },
+      method: options.method ?? (options.body === void 0 ? "GET" : "POST"),
+      query: options.query
     });
-    this.setCsrf(state.csrfToken);
-    return state;
+    return parseResponse(response);
   }
-  async getSettings() {
-    return this.requestJson("/settings");
-  }
-  async setDbPath(dbPath, copyCurrent) {
-    return this.requestJson("/settings/db-path", {
-      method: "PUT",
-      body: { dbPath, copyCurrent },
-      csrf: true
-    });
-  }
-  async list(query = "") {
-    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-    const res = await this.requestJson(`/encryptions${qs}`);
-    return res.items;
-  }
-  async get(id) {
-    return this.requestJson(`/encryptions/${id}`);
-  }
-  async create(label, encryption) {
-    return this.requestJson("/encryptions", {
-      method: "POST",
-      body: { label, encryption },
-      csrf: true
-    });
-  }
-  async remove(id) {
-    await this.requestJson(`/encryptions/${id}`, {
-      method: "DELETE",
-      csrf: true
-    });
-  }
-  async exportDb() {
-    const res = await fetch("api/db/export", {
-      method: "GET",
-      credentials: "same-origin"
-    });
-    if (!res.ok) {
-      if (res.status === 401) {
-        this.csrfToken = null;
-        this.onUnauthorized?.();
-      }
-      let message = `Export failed (${res.status}).`;
-      try {
-        const body = await res.json();
-        if (body.error) message = body.error;
-      } catch {
-      }
-      throw new ApiError(message, res.status);
+  /**
+   * What: sends an `application/x-www-form-urlencoded` OIDC token request.
+   * Why: `/iam/v4/oidc/token` follows OAuth/OIDC form-post semantics rather than JSON body semantics.
+   * How: OIDC token helpers pass grant fields here; the response body is returned exactly as IAM sends it.
+   */
+  async form(path, form) {
+    const body = new URLSearchParams();
+    for (const [key, value] of Object.entries(form)) {
+      if (value !== void 0)
+        body.set(key, value);
     }
-    const cd = res.headers.get("content-disposition") || "";
-    const match = /filename="([^"]+)"/i.exec(cd);
-    return { blob: await res.blob(), fileName: match ? match[1] : "vault.db" };
+    const response = await this.raw(path, {
+      auth: false,
+      body,
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      method: "POST"
+    });
+    return parseResponse(response);
   }
-  async importDb(file2) {
-    const headers = {
-      "Content-Type": "application/octet-stream"
-    };
-    if (this.csrfToken) headers["X-CSRF-Token"] = this.csrfToken;
-    const bytes = new Uint8Array(await file2.arrayBuffer());
-    const res = await fetch("api/db/import", {
-      method: "POST",
+  async raw(path, options) {
+    const url = buildUrl(this.clientConfig.apiUrl, path, options.query);
+    const headers = new Headers(options.headers);
+    headers.set("Accept", "application/json");
+    headers.set("x-blocks-key", this.clientConfig.xBlocksKey);
+    if (options.auth !== false) {
+      const token = await this.accessToken();
+      if (token)
+        headers.set("Authorization", `Bearer ${token}`);
+    }
+    return this.fetchImpl(url, {
+      body: options.body,
+      // IAM's hosted IdP flow sets the session as a Secure, httpOnly cookie by default;
+      // without this the browser never sends it back on subsequent Auth/IdP requests.
+      credentials: "include",
       headers,
-      credentials: "same-origin",
-      body: bytes
+      method: options.method
     });
-    let payload = {};
-    try {
-      payload = await res.json();
-    } catch {
-    }
-    if (!res.ok) {
-      if (res.status === 401) {
-        this.csrfToken = null;
-        this.onUnauthorized?.();
-      }
-      const message = typeof payload.error === "string" ? payload.error : `Import failed (${res.status}).`;
-      throw new ApiError(message, res.status);
-    }
-    return payload;
+  }
+  get oidcDefaults() {
+    if (!this.clientConfig.oidc)
+      throw new Error("Blocks OIDC config is required.");
+    return this.clientConfig.oidc;
   }
 };
-
-// src/crypto.ts
-var encoder = new TextEncoder();
-var MAGIC_V2 = encoder.encode("VLT2");
-var ITERATIONS = 6e5;
-var SALT_LENGTH = 12;
-var IV = 12;
-var TAG = 16;
-var HEADER_V2 = MAGIC_V2.length + IV;
-var PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
-var SALT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-function validateSalt(salt) {
-  if (!salt)
-    throw new Error(`Enter the ${SALT_LENGTH}-character salt.`);
-  if (!PLAIN_TEXT_SALT_RE.test(salt))
-    throw new Error(`Salt must be exactly ${SALT_LENGTH} plain-text characters (printable ASCII).`);
-  return encoder.encode(salt);
+function callbackParams(callbackUrl) {
+  const url = new URL(callbackUrl);
+  return {
+    code: url.searchParams.get("code") ?? void 0,
+    error: url.searchParams.get("error") ?? void 0,
+    error_description: url.searchParams.get("error_description") ?? void 0,
+    state: url.searchParams.get("state") ?? void 0
+  };
 }
-function generateSalt() {
-  const limit = 256 - 256 % SALT_ALPHABET.length;
-  const buf = new Uint8Array(SALT_LENGTH * 2);
-  let out = "";
-  while (out.length < SALT_LENGTH) {
-    crypto.getRandomValues(buf);
-    for (let i = 0; i < buf.length && out.length < SALT_LENGTH; i++) {
-      if (buf[i] < limit) out += SALT_ALPHABET[buf[i] % SALT_ALPHABET.length];
-    }
+function buildUrl(baseUrl, path, query) {
+  const url = new URL(path.replace(/^\/+/, ""), `${baseUrl.replace(/\/+$/, "")}/`);
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value !== void 0)
+      url.searchParams.set(key, value);
   }
-  return out;
+  return url.toString();
 }
-function isVlt2(payload) {
-  return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
+async function parseResponse(response) {
+  const text = await response.text();
+  const body = text ? parseJson(text) : void 0;
+  return body;
 }
-async function deriveKey(password2, salt) {
-  const material = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(password2.normalize("NFC")),
-    "PBKDF2",
-    false,
-    ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
-}
-async function encrypt(data, password2, salt) {
-  const saltBytes = validateSalt(salt);
-  const header = new Uint8Array(HEADER_V2);
-  header.set(MAGIC_V2);
-  crypto.getRandomValues(header.subarray(MAGIC_V2.length));
-  const iv = header.slice(MAGIC_V2.length);
-  const key = await deriveKey(password2, saltBytes);
-  const body = new Uint8Array(await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: header },
-    key,
-    data
-  ));
-  const out = new Uint8Array(HEADER_V2 + body.length);
-  out.set(header);
-  out.set(body, HEADER_V2);
-  return out;
-}
-async function decrypt(payload, password2, salt = "") {
-  if (isVlt2(payload)) {
-    const saltBytes = validateSalt(salt);
-    const header = payload.slice(0, HEADER_V2);
-    const iv = header.slice(MAGIC_V2.length);
-    const key = await deriveKey(password2, saltBytes);
-    try {
-      return new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header },
-        key,
-        payload.slice(HEADER_V2)
-      ));
-    } catch {
-      throw new Error("Wrong password, wrong salt, or the data was altered.");
-    }
-  }
-  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
-}
-function toBase64(bytes) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 32768)
-    s += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return btoa(s);
-}
-function fromBase64(text) {
+function parseJson(text) {
   try {
-    return Uint8Array.from(atob(text.replace(/\s/g, "")), (c) => c.charCodeAt(0));
+    return JSON.parse(text);
   } catch {
-    throw new Error("The encrypted text is not valid Base64.");
+    return text;
   }
 }
 
-// node_modules/@noble/hashes/utils.js
-function isBytes(a) {
-  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
-}
-var atitle = (title) => title ? `"${title}" ` : "";
-var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-function anumber(n, title = "") {
-  if (typeof n !== "number")
-    throw new TypeError(atitle(title) + "expected number, got " + typeof n);
-  if (!Number.isSafeInteger(n) || n < 0)
-    throw new RangeError(atitle(title) + "expected integer >= 0, got " + n);
-  return n;
-}
-function _checkOutputLength(length, title = "outputLen") {
-  anumber(length, title);
-  if (length >= 2 ** 29)
-    throw new RangeError(atitle(title) + "expected fewer than 2^29 bytes");
-  return length;
-}
-function abool(value, title = "") {
-  if (typeof value !== "boolean")
-    throw new TypeError(atitle(title) + "expected boolean, got type=" + typeof value);
-  return value;
-}
-function abytes(value, length, title = "") {
-  if (isBytes(value) && (length === void 0 || value.length === length))
-    return value;
-  if (length !== void 0)
-    anumber(length, "length");
-  const bytes = isBytes(value);
-  const ofLen = length !== void 0 ? ` of length ${length}` : "";
-  const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
-  const message = atitle(title) + "expected Uint8Array" + ofLen + ", got " + got;
-  if (!bytes)
-    throw new TypeError(message);
-  throw new RangeError(message);
-}
-var aobject = (value, label) => {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.prototype.toString.call(value) !== "[object Object]")
-    throw new TypeError(atitle(label === "object" ? "" : label) + "expected object, got type=" + typeof value);
-};
-var aopts = (value, label) => {
-  aobject(value, label);
-  if (ArrayBuffer.isView(value))
-    throw new TypeError(`"${label}" expected object, got ArrayBuffer view`);
-  if (hasOwn(value, "__proto__"))
-    throw new TypeError(`"${label}.__proto__" is not allowed`);
-};
-function aexists(instance, checkFinished = true) {
-  if (checkFinished !== true && checkFinished !== false)
-    throw new TypeError('"checkFinished" expected boolean, got type=' + typeof checkFinished);
-  if (instance.destroyed)
-    throw new Error("hash was destroyed");
-  if (checkFinished && instance.finished)
-    throw new Error("digest() was already called");
-}
-function aoutput(out, instance) {
-  abytes(out, void 0, "output");
-  const min = instance.outputLen;
-  if (!(out.length >= min)) {
-    throw new RangeError('"output" expected length >= ' + min);
+// node_modules/@seliseblocks/client/dist/data/data-client.js
+var DATA_API = "/data/v4";
+var BlocksDataClient = class {
+  http;
+  constructor(http) {
+    this.http = http;
   }
-}
-function _i32(arr) {
-  return new Int32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
-}
-function clean(...arrays) {
-  for (let i = 0; i < arrays.length; i++) {
-    arrays[i].fill(0);
-  }
-}
-var isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
-function byteSwap(word) {
-  return word << 24 & 4278190080 | word << 8 & 16711680 | word >>> 8 & 65280 | word >>> 24 & 255;
-}
-function byteSwap32(arr) {
-  for (let i = 0; i < arr.length; i++) {
-    arr[i] = byteSwap(arr[i]);
-  }
-  return arr;
-}
-var swap32IfBE = isLE ? (u) => u : byteSwap32;
-var hasHexBuiltin = /* @__PURE__ */ (() => (
-  // @ts-ignore
-  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
-))();
-var hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-function bytesToHex(bytes) {
-  abytes(bytes);
-  if (hasHexBuiltin)
-    return bytes.toHex();
-  const batch = [];
-  let hex = "";
-  for (const byte of bytes) {
-    batch.push(hexes[byte]);
-    if (batch.length === 4096) {
-      hex += batch.join("");
-      batch.length = 0;
-    }
-  }
-  return hex + batch.join("");
-}
-function asciiToBase16(ch) {
-  return ch >= 48 && ch <= 57 ? ch - 48 : ch >= 65 && ch <= 70 ? ch - (65 - 10) : ch >= 97 && ch <= 102 ? ch - (97 - 10) : void 0;
-}
-function hexToBytes(hex) {
-  if (typeof hex !== "string")
-    throw new TypeError("hex string expected, got " + typeof hex);
-  if (hasHexBuiltin) {
-    try {
-      return Uint8Array.fromHex(hex);
-    } catch (error) {
-      if (error instanceof SyntaxError)
-        throw new RangeError(error.message);
-      throw error;
-    }
-  }
-  const hl = hex.length;
-  const al = hl / 2;
-  if (hl % 2)
-    throw new RangeError("hex string expected, got unpadded hex of length " + hl);
-  const array = new Uint8Array(al);
-  for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase16(hex.charCodeAt(hi));
-    const n2 = asciiToBase16(hex.charCodeAt(hi + 1));
-    if (n1 === void 0 || n2 === void 0) {
-      const char = hex[hi] + hex[hi + 1];
-      throw new RangeError('hex string expected, got non-hex character "' + char + '" at index ' + hi);
-    }
-    array[ai] = n1 * 16 + n2;
-  }
-  return array;
-}
-function concatBytes(...arrays) {
-  let sum = 0;
-  for (let i = 0; i < arrays.length; i++) {
-    const a = arrays[i];
-    abytes(a);
-    sum += a.length;
-  }
-  const res = new Uint8Array(sum);
-  for (let i = 0, pad = 0; i < arrays.length; i++) {
-    const a = arrays[i];
-    res.set(a, pad);
-    pad += a.length;
-  }
-  return res;
-}
-function checkOpts(defaults, opts, title = "opts", keys = []) {
-  aopts(defaults, "defaults");
-  if (opts !== void 0)
-    aopts(opts, title);
-  const merged = Object.assign(/* @__PURE__ */ Object.create(null), defaults, opts);
-  if (opts === void 0)
-    return merged;
-  const proto = Object.getPrototypeOf(opts);
-  if ((proto === Object.prototype || proto === null) && Object.getOwnPropertyNames(opts).length === Object.keys(opts).length)
-    return merged;
-  for (const k of keys.concat(Object.keys(defaults))) {
-    if (hasOwn(opts, k)) {
-      if (!Object.prototype.propertyIsEnumerable.call(opts, k))
-        merged[k] = opts[k];
-    } else if (k in opts) {
-      for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) {
-        if (!hasOwn(p, k))
-          continue;
-        if (p === Object.prototype)
-          break;
-        throw new TypeError(`"${k}" option must be an own property`);
+  schemas = {
+    /**
+     * What: lists Data schemas through `GET /data/v4/schemas`.
+     * Why: runtime apps and form builders need to discover available collections/schema metadata.
+     * How: pass optional paging/filter fields; tenant routing always uses the `x-blocks-key` header, never `ProjectKey`.
+     */
+    list: (options = {}) => this.http.request(`${DATA_API}/schemas`, {
+      query: schemaListQuery(options)
+    }),
+    /**
+     * What: looks up one schema by name through `GET /data/v4/schemas`.
+     * Why: apps often need a compact schema lookup before rendering a single collection/form.
+     * How: pass the schema name; the SDK sends `SchemaName`, `PageNo=1`, and `PageSize=1`.
+     */
+    get: (schemaName) => this.http.request(`${DATA_API}/schemas`, {
+      query: { PageNo: 1, PageSize: 1, SchemaName: schemaName }
+    }),
+    /**
+     * What: reads schema summary/aggregation through `GET /data/v4/schemas/aggregation`.
+     * Why: frontend admin/runtime dashboards may need schema list plus access-level summary in one response.
+     * How: pass the same list filters as `schemas.list`; the SDK does not send `ProjectKey`.
+     */
+    aggregation: (options = {}) => this.http.request(`${DATA_API}/schemas/aggregation`, {
+      query: schemaListQuery(options)
+    }),
+    /**
+     * What: reads one schema definition by id through `GET /data/v4/schemas/get-by-id`.
+     * Why: detail views need exact schema metadata when they already have the schema item id.
+     * How: pass the schema id; the SDK sends it as the `id` query parameter.
+     */
+    getById: (id) => this.http.request(`${DATA_API}/schemas/get-by-id`, {
+      query: { id }
+    }),
+    /**
+     * What: reads general schema info through `GET /data/v4/schemas/info`.
+     * Why: generic runtime UIs can bootstrap schema metadata without naming a single schema.
+     * How: call after configuring `accessToken`; the SDK sends only auth plus `x-blocks-key`.
+     */
+    info: () => this.http.request(`${DATA_API}/schemas/info`),
+    /**
+     * What: reads detailed schema info through `GET /data/v4/schemas/info-by-name`.
+     * Why: dynamic forms/tables need field-level metadata for one schema.
+     * How: pass the schema name; the SDK sends it as `schemaName`.
+     */
+    infoByName: (schemaName) => this.http.request(`${DATA_API}/schemas/info-by-name`, {
+      query: { schemaName }
+    })
+  };
+  files = {
+    /**
+     * What: reads one file record through the current file download operation.
+     * Why: frontend views need file metadata or a downloadable reference by file id.
+     * How: pass `fileId` and optional Data file configuration/version fields.
+     */
+    get: (fileId, options = {}) => this.http.request(`${DATA_API}/files/get-file`, {
+      query: {
+        ConfigurationName: options.configurationName,
+        FileId: fileId,
+        Version: options.version
       }
+    }),
+    /**
+     * What: batch-reads file metadata and download URLs.
+     * Why: pages with many attachments should avoid one request per file.
+     * How: pass the file-list payload exactly as Data expects; the SDK does not inject project fields.
+     */
+    getMany: (request) => this.http.request(`${DATA_API}/files/get-files`, {
+      body: normalizeFileListRequest(request)
+    }),
+    /**
+     * What: lists file records and metadata.
+     * Why: storage browsers and attachment managers need paged file metadata before downloading content.
+     * How: pass paging, sort, and filter fields; the SDK sends your request without any `projectKey`.
+     */
+    info: (request) => this.http.request(`${DATA_API}/files/get-files-info`, {
+      body: withoutProjectKey(request)
+    }),
+    /**
+     * What: creates file/version metadata and requests a pre-signed upload URL.
+     * Why: browser apps should upload binary content through the URL issued by Blocks Data.
+     * How: pass file metadata plus a parent directory id or module default.
+     */
+    presignedUploadUrl: (request) => this.http.request(`${DATA_API}/files/get-pre-signed-url-for-upload`, {
+      body: normalizeUploadRequest(request)
+    }),
+    /**
+     * What: uploads binary content to a pre-signed storage URL.
+     * Why: the actual blob upload goes to cloud/object storage, not to the Blocks API host.
+     * How: pass the `uploadUrl` returned by `presignedUploadUrl` plus a `Blob`, stream, or buffer; this call sends no `x-blocks-key` or bearer token.
+     */
+    uploadToUrl: (request) => {
+      const headers = new Headers(request.headers);
+      if (request.contentType && !headers.has("Content-Type"))
+        headers.set("Content-Type", request.contentType);
+      if (!headers.has("x-ms-blob-type"))
+        headers.set("x-ms-blob-type", "Blockblob");
+      return this.http.external(request.url, {
+        body: request.body,
+        headers,
+        method: "PUT"
+      });
+    },
+    /**
+     * What: tells Storage the upload to the pre-signed URL finished, and returns the file's verification status.
+     * Why: when `presignedUploadUrl` answers `uploadCompletionRequired: true`, the file is not usable until this is called.
+     * How: after `uploadToUrl` succeeds, pass the `fileId` and `fileVersionId` from `presignedUploadUrl`; use the file only when `verificationStatus` is "Verified".
+     */
+    completeUpload: (request) => this.http.request(`${DATA_API}/files/complete-upload`, {
+      body: request
+    }),
+    /**
+     * What: creates a file/version and uploads its bytes to local storage.
+     * Why: local-storage deployments need multipart upload through Blocks Data instead of a pre-signed cloud URL.
+     * How: pass a `Blob`/`File` and metadata; the SDK builds `FormData` and does not add `projectKey`.
+     */
+    uploadToLocalStorage: (request) => this.http.request(`${DATA_API}/files/upload-file-to-local-storage`, {
+      body: toLocalStorageFormData(request),
+      headers: {}
+    }),
+    /**
+     * What: moves a file to trash or permanently deletes it.
+     * Why: storage UIs need to remove files when permissions and Data rules allow it.
+     * How: pass `fileId` and an explicit `permanent` choice; false moves to trash.
+     */
+    delete: (request) => this.http.request(`${DATA_API}/files/delete-file`, {
+      body: withoutProjectKey(request)
+    }),
+    /**
+     * What: updates file additional properties.
+     * Why: apps often need to attach searchable metadata such as agent status or business references to a file.
+     * How: pass `itemId` and `additionalProperties`; the SDK forwards the request as-is except for not adding project fields.
+     */
+    updateAdditionalInfo: (request) => this.http.request(`${DATA_API}/files/update-file-additional-info`, {
+      body: withoutProjectKey(request)
+    }),
+    versions: (request) => this.http.request(`${DATA_API}/files/get-file-versions`, {
+      query: request
+    }),
+    createVersion: (request) => this.http.request(`${DATA_API}/files/create-file-version`, {
+      body: request
+    }),
+    copy: (request) => this.http.request(`${DATA_API}/files/copy-file`, {
+      body: request
+    }),
+    move: (request) => this.http.request(`${DATA_API}/files/move-file`, {
+      body: request
+    }),
+    rename: (request) => this.http.request(`${DATA_API}/files/rename-file`, {
+      body: request
+    })
+  };
+  directories = {
+    create: (request) => this.http.request(`${DATA_API}/directory/create-directory`, {
+      body: request
+    }),
+    get: (directoryId) => this.http.request(`${DATA_API}/directory/get-directory`, {
+      query: { directoryId }
+    }),
+    update: (request) => this.http.request(`${DATA_API}/directory/update-directory`, {
+      body: request
+    }),
+    delete: (request) => this.http.request(`${DATA_API}/directory/delete-directory`, {
+      body: request
+    }),
+    move: (request) => this.http.request(`${DATA_API}/directory/move-directory`, {
+      body: request
+    })
+  };
+  objects = {
+    list: (request = {}) => this.http.request(`${DATA_API}/objects/get-objects`, {
+      query: request
+    }),
+    search: (request) => this.http.request(`${DATA_API}/objects/search-objects`, {
+      query: request
+    }),
+    trash: (request = {}) => this.http.request(`${DATA_API}/objects/get-trash`, {
+      query: request
+    }),
+    shared: (request = {}) => this.http.request(`${DATA_API}/objects/get-shared-objects`, {
+      query: request
+    }),
+    restore: (request) => this.http.request(`${DATA_API}/objects/restore-from-trash`, {
+      body: request
+    }),
+    deleteFromTrash: (request) => this.http.request(`${DATA_API}/objects/delete-from-trash`, {
+      body: request
+    }),
+    accessPolicies: (resourceId) => this.http.request(`${DATA_API}/objects/get-access-policies`, {
+      query: { resourceId }
+    }),
+    grantAccess: (request) => this.http.request(`${DATA_API}/objects/grant-access`, {
+      body: request
+    }),
+    updateAccess: (request) => this.http.request(`${DATA_API}/objects/update-access-policy`, {
+      body: request
+    }),
+    revokeAccess: (request) => this.http.request(`${DATA_API}/objects/revoke-access-policy`, {
+      body: request
+    }),
+    resolveAccess: (resourceId) => this.http.request(`${DATA_API}/objects/resolve-access`, {
+      query: { resourceId }
+    }),
+    toggleInheritance: (request) => this.http.request(`${DATA_API}/objects/toggle-inheritance`, {
+      body: request
+    }),
+    share: (request) => this.http.request(`${DATA_API}/objects/share-object`, {
+      body: request
+    })
+  };
+  validations = {
+    /**
+     * What: lists field validation rules through `GET /data/v4/data-validations`.
+     * Why: dynamic forms can render backend validation rules for schema fields.
+     * How: pass optional schema/field/paging filters; the SDK does not send `ProjectKey`.
+     */
+    list: (options = {}) => this.http.request(`${DATA_API}/data-validations`, {
+      query: validationListQuery(options)
+    }),
+    /**
+     * What: reads one validation rule through `GET /data/v4/data-validations/get-by-id`.
+     * Why: validation detail screens need one rule by id.
+     * How: pass the validation id.
+     */
+    getById: (id) => this.http.request(`${DATA_API}/data-validations/get-by-id`, {
+      query: { id }
+    }),
+    /**
+     * What: reads all validations for a schema through `GET /data/v4/data-validations/by-schema-id`.
+     * Why: form builders and runtime renderers need the validation set for one schema.
+     * How: pass the schema id.
+     */
+    bySchemaId: (schemaId) => this.http.request(`${DATA_API}/data-validations/by-schema-id`, {
+      query: { schemaId }
+    }),
+    /**
+     * What: reads validation for one schema field through `GET /data/v4/data-validations/by-schema-and-field`.
+     * Why: field renderers can load rules lazily for a single field.
+     * How: pass `schemaId` and `fieldName`.
+     */
+    bySchemaAndField: (options) => this.http.request(`${DATA_API}/data-validations/by-schema-and-field`, {
+      query: options
+    })
+  };
+  /**
+   * What: executes a GraphQL operation through `POST /data/v4/gateway`.
+   * Why: the Data Gateway runtime exposes schema-backed collections through GraphQL with tenant-aware access controls.
+   * How: pass `query`, optional `variables`, optional `operationName`, and optional headers such as `x-graphql-playground`.
+   */
+  graphql(request) {
+    return this.http.request(`${DATA_API}/gateway`, {
+      body: {
+        operationName: request.operationName,
+        query: request.query,
+        variables: request.variables
+      },
+      headers: request.headers
+    });
+  }
+  utilities = {
+    /**
+     * What: generates a regex pattern through `POST /data/v4/regex/generate-regex`.
+     * Why: schema/form builders can ask Blocks Data for a validation regex suggestion.
+     * How: pass a text `description` and optional constraints; the SDK returns the generated pattern response.
+     */
+    generateRegex: (request) => this.http.request(`${DATA_API}/regex/generate-regex`, {
+      body: request
+    }),
+    /**
+     * What: reads mock data through `GET /data/v4/mock-data`.
+     * Why: development/test UIs may need sample data exposed by Blocks Data.
+     * How: call with an authorized token; this is read-only and does not mutate stored mock data.
+     */
+    mockData: () => this.http.request(`${DATA_API}/mock-data`)
+  };
+  /**
+   * What: creates CRUD helpers for a Data runtime collection.
+   * Why: frontend code usually works with schema names rather than hand-written GraphQL operations.
+   * How: pass the exact schema name, such as `Product`; returned helpers call `/data/v4/gateway` and never add `ProjectKey`.
+   */
+  collection(schemaName, options = {}) {
+    assertGraphqlName(schemaName, "schemaName");
+    const listField = `get${schemaName}s`;
+    const createField = `insert${schemaName}`;
+    const updateField = `update${schemaName}`;
+    const deleteField = `delete${schemaName}`;
+    return {
+      /**
+       * What: creates a schema-backed item through `POST /data/v4/gateway`.
+       * Why: forms need a direct runtime create operation.
+       * How: pass the item payload; Data validates it against the active schema's insert input.
+       */
+      create: (payload) => this.graphql({
+        operationName: createField,
+        query: `mutation ${createField}($input: ${schemaName}InsertInput!) {
+  ${createField}(input: $input) {
+    acknowledged
+    itemId
+    message
+    totalImpactedData
+  }
+}`,
+        variables: { input: payload }
+      }),
+      /**
+       * What: deletes a schema-backed item through `POST /data/v4/gateway`.
+       * Why: collection UIs need a runtime delete operation when allowed by permissions/rules.
+       * How: pass the item id from Data; the SDK sends a GraphQL `filter` on `ItemId`.
+       */
+      delete: (itemId, deleteOptions = {}) => this.graphql({
+        operationName: deleteField,
+        query: `mutation ${deleteField}($filter: String, $input: ${schemaName}DeleteInput!) {
+  ${deleteField}(filter: $filter, input: $input) {
+    acknowledged
+    itemId
+    message
+    totalImpactedData
+  }
+}`,
+        variables: {
+          filter: itemIdFilter(itemId),
+          input: { isHardDelete: deleteOptions.hardDelete ?? false }
+        }
+      }),
+      /**
+       * What: reads one schema-backed item through `POST /data/v4/gateway`.
+       * Why: detail pages need one runtime record by id.
+       * How: pass the item id from Data; the SDK queries `get{SchemaName}s` with an `ItemId` filter.
+       */
+      get: (itemId, getOptions = {}) => this.graphql({
+        operationName: listField,
+        query: collectionListQuery(listField, selectionFor(getOptions.fields ?? options.fields)),
+        variables: {
+          input: {
+            filter: itemIdFilter(itemId),
+            pageNo: 1,
+            pageSize: 1
+          }
+        }
+      }),
+      /**
+       * What: lists schema-backed items through `POST /data/v4/gateway`.
+       * Why: tables, grids, and pickers need paged runtime records.
+       * How: pass `pageNo`, `pageSize`, optional `filter`/`sort`, and GraphQL fields to select.
+       */
+      list: (listOptions) => this.graphql({
+        operationName: listField,
+        query: collectionListQuery(listField, selectionFor(listOptions?.fields ?? options.fields)),
+        variables: {
+          input: dynamicQueryInput(listOptions)
+        }
+      }),
+      /**
+       * What: updates a schema-backed item through `POST /data/v4/gateway`.
+       * Why: edit forms need a runtime update operation.
+       * How: pass the item id and partial payload; the SDK sends a GraphQL `filter` on `ItemId`.
+       */
+      update: (itemId, payload) => this.graphql({
+        operationName: updateField,
+        query: `mutation ${updateField}($filter: String, $input: ${schemaName}UpdateInput!) {
+  ${updateField}(filter: $filter, input: $input) {
+    acknowledged
+    itemId
+    message
+    totalImpactedData
+  }
+}`,
+        variables: {
+          filter: itemIdFilter(itemId),
+          input: payload
+        }
+      })
+    };
+  }
+};
+function normalizeFileListRequest(request) {
+  const record = withoutProjectKey(request);
+  if (request.fileIds && !record.FileIds)
+    record.FileIds = request.fileIds;
+  delete record.fileIds;
+  return record;
+}
+function schemaListQuery(options) {
+  return {
+    CollectionName: options.collectionName,
+    Keyword: options.keyword,
+    PageNo: options.pageNo ?? 1,
+    PageSize: options.pageSize ?? 100,
+    SchemaName: options.schemaName,
+    SchemaType: options.schemaType,
+    SortBy: options.sortBy,
+    SortDescending: options.sortDescending
+  };
+}
+function validationListQuery(options) {
+  return {
+    FieldName: options.fieldName,
+    Keyword: options.keyword,
+    PageNo: options.pageNo ?? 1,
+    PageSize: options.pageSize ?? 100,
+    SchemaId: options.schemaId,
+    SortBy: options.sortBy,
+    SortDescending: options.sortDescending
+  };
+}
+function normalizeUploadRequest(request) {
+  const record = withoutProjectKey(request);
+  if (request.fileName && !record.Name)
+    record.Name = request.fileName;
+  if (request.name && !record.Name)
+    record.Name = request.name;
+  if (request.itemId && !record.ItemId)
+    record.ItemId = request.itemId;
+  if (request.metaData && !record.MetaData)
+    record.MetaData = request.metaData;
+  if (request.parentDirectoryId && !record.ParentDirectoryId)
+    record.ParentDirectoryId = request.parentDirectoryId;
+  if (request.tags && !record.Tags)
+    record.Tags = request.tags;
+  if (request.accessModifier && !record.AccessModifier)
+    record.AccessModifier = request.accessModifier;
+  if (request.configurationName && !record.ConfigurationName)
+    record.ConfigurationName = request.configurationName;
+  if (request.moduleName !== void 0 && !record.ModuleName)
+    record.ModuleName = request.moduleName;
+  if (request.additionalProperties && !record.AdditionalProperties)
+    record.AdditionalProperties = request.additionalProperties;
+  delete record.fileName;
+  delete record.contentType;
+  delete record.name;
+  delete record.itemId;
+  delete record.metaData;
+  delete record.parentDirectoryId;
+  delete record.tags;
+  delete record.accessModifier;
+  delete record.configurationName;
+  delete record.moduleName;
+  delete record.additionalProperties;
+  return record;
+}
+function toLocalStorageFormData(request) {
+  const form = new FormData();
+  appendFormValue(form, "File", request.file);
+  appendFormValue(form, "Name", request.name);
+  appendFormValue(form, "ItemId", request.itemId);
+  appendFormValue(form, "MetaData", request.metaData);
+  appendFormValue(form, "ParentDirectoryId", request.parentDirectoryId);
+  appendFormValue(form, "Tags", Array.isArray(request.tags) ? request.tags.join(",") : request.tags);
+  appendFormValue(form, "AccessModifier", request.accessModifier);
+  appendFormValue(form, "ConfigurationName", request.configurationName);
+  if (request.additionalProperties) {
+    for (const [key, value] of Object.entries(request.additionalProperties)) {
+      form.append(`AdditionalProperties[${key}]`, value);
     }
   }
+  return form;
+}
+function appendFormValue(form, key, value) {
+  if (value === void 0)
+    return;
+  form.append(key, value instanceof Blob ? value : String(value));
+}
+function withoutProjectKey(request) {
+  const record = { ...request };
+  delete record.projectKey;
+  delete record.ProjectKey;
+  return record;
+}
+function dynamicQueryInput(options) {
+  return {
+    filter: normalizeGraphqlJsonInput(options?.filter ?? options?.query),
+    pageNo: options?.pageNo ?? 1,
+    pageSize: options?.pageSize ?? 20,
+    sort: normalizeGraphqlJsonInput(options?.sort)
+  };
+}
+function collectionListQuery(fieldName, selection) {
+  return `query ${fieldName}($input: DynamicQueryInput) {
+  ${fieldName}(input: $input) {
+    items {
+${indent(selection, 6)}
+    }
+    totalCount
+    pageNo
+    pageSize
+    totalPages
+    hasNextPage
+    hasPreviousPage
+  }
+}`;
+}
+function selectionFor(fields) {
+  const selected = fields?.length ? fields : ["ItemId"];
+  const unique = Array.from(/* @__PURE__ */ new Set(["ItemId", ...selected]));
+  for (const field of unique)
+    assertGraphqlName(field, "field");
+  return unique.join("\n");
+}
+function itemIdFilter(itemId) {
+  return JSON.stringify({ ItemId: itemId });
+}
+function normalizeGraphqlJsonInput(value) {
+  if (value === void 0)
+    return void 0;
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+function assertGraphqlName(value, label) {
+  if (!/^[_A-Za-z][_0-9A-Za-z]*$/.test(value)) {
+    throw new Error(`Invalid Blocks Data GraphQL ${label}: ${value}`);
+  }
+}
+function indent(value, spaces) {
+  const pad = " ".repeat(spaces);
+  return value.split("\n").map((line) => `${pad}${line}`).join("\n");
+}
+
+// node_modules/@seliseblocks/client/dist/http/errors.js
+var BlocksApiError = class extends Error {
+  status;
+  statusText;
+  body;
+  constructor(status, statusText, body) {
+    super(buildMessage(status, statusText, body));
+    this.status = status;
+    this.statusText = statusText;
+    this.body = body;
+    this.name = "BlocksApiError";
+  }
+};
+function buildMessage(status, statusText, body) {
+  if (typeof body === "object" && body) {
+    const record = body;
+    const message = record.message ?? record.detail ?? record.error_description ?? record.error;
+    if (typeof message === "string" && message)
+      return `Blocks API ${status} ${statusText}: ${message}`;
+    const details = describeErrors(record.errors ?? record.Errors);
+    const title = typeof record.title === "string" ? record.title : "";
+    if (details)
+      return `Blocks API ${status} ${statusText}: ${details}`;
+    if (title)
+      return `Blocks API ${status} ${statusText}: ${title}`;
+  }
+  if (typeof body === "string" && body)
+    return `Blocks API ${status} ${statusText}: ${body}`;
+  return `Blocks API ${status} ${statusText}`;
+}
+var MAX_ERROR_ENTRIES = 5;
+function describeErrors(errors) {
+  if (typeof errors !== "object" || !errors || Array.isArray(errors))
+    return "";
+  const parts = [];
+  for (const [field, value] of Object.entries(errors)) {
+    const texts = (Array.isArray(value) ? value : [value]).filter((text) => typeof text === "string" && text.length > 0);
+    if (texts.length === 0)
+      continue;
+    parts.push(field ? `${field}: ${texts.join(", ")}` : texts.join(", "));
+    if (parts.length === MAX_ERROR_ENTRIES)
+      break;
+  }
+  return parts.join("; ");
+}
+
+// node_modules/@seliseblocks/client/dist/http/http-client.js
+var BlocksHttpClient = class {
+  config;
+  auth;
+  fetchImpl;
+  constructor(config, auth, fetchImpl = globalThis.fetch?.bind(globalThis)) {
+    this.config = config;
+    this.auth = auth;
+    this.fetchImpl = fetchImpl;
+    if (!this.fetchImpl)
+      throw new Error("Blocks client requires fetch.");
+  }
+  async request(path, options = {}) {
+    const response = await this.send(path, { ...options, headers: withJsonAccept(options.headers) });
+    const body = await parseBody(response);
+    if (!response.ok)
+      throw new BlocksApiError(response.status, response.statusText, body);
+    return body;
+  }
+  /**
+   * What: sends a Blocks API request and returns the raw `Response`, unread.
+   * Why: some answers carry meaning in the status and headers rather than only the
+   * body -- a function invocation's 202 vs. its synchronous answer, `Retry-After`,
+   * a streamed body -- which `request` reduces to parsed JSON.
+   * How: same credentials, `x-blocks-key`, same-origin guard and one-shot
+   * `onUnauthorized` retry as `request`; never throws on a non-2xx status. `Accept`
+   * is left to the caller's headers.
+   */
+  async send(path, options = {}) {
+    const url = buildUrl2(this.config.apiUrl, path, options.query);
+    const rawBody = isBodyInit(options.body) ? options.body : void 0;
+    const attempt = async (accessTokenOverride) => {
+      const headers = new Headers(options.headers);
+      headers.set("x-blocks-key", this.config.xBlocksKey);
+      if (options.body !== void 0 && !rawBody && !headers.has("Content-Type")) {
+        headers.set("Content-Type", "application/json");
+      }
+      if (options.auth !== false) {
+        const token = accessTokenOverride ?? options.accessToken ?? await this.auth.accessToken();
+        if (token)
+          headers.set("Authorization", `Bearer ${token}`);
+      }
+      return this.fetchImpl(url, {
+        body: rawBody ?? (options.body === void 0 ? void 0 : JSON.stringify(options.body)),
+        // IAM's hosted IdP flow sets the session as a Secure, httpOnly cookie by default;
+        // without this the browser never sends it back on subsequent Blocks API calls.
+        credentials: "include",
+        headers,
+        method: options.method ?? (options.body === void 0 ? "GET" : "POST"),
+        signal: options.signal
+      });
+    };
+    let response = await attempt();
+    if (response.status === 401 && options.auth !== false && options.accessToken === void 0 && this.config.onUnauthorized) {
+      const freshToken = await this.config.onUnauthorized();
+      if (freshToken)
+        response = await attempt(freshToken);
+    }
+    return response;
+  }
+  async external(url, options = {}) {
+    const response = await this.fetchImpl(url, {
+      body: options.body,
+      headers: options.headers,
+      method: options.method ?? "GET"
+    });
+    const body = await parseBody(response);
+    if (!response.ok)
+      throw new BlocksApiError(response.status, response.statusText, body);
+    return body;
+  }
+};
+function sameOriginOnly(path, baseUrl) {
+  const target = new URL(path);
+  const base = new URL(`${baseUrl}/`);
+  if (target.origin !== base.origin) {
+    throw new Error(`Refusing to send Blocks credentials to ${target.origin}: it is not the configured apiUrl (${base.origin}). Use blocks.http.external(url) for third-party URLs such as a pre-signed storage upload.`);
+  }
+  return target;
+}
+function withJsonAccept(headers) {
+  const merged = new Headers(headers);
+  merged.set("Accept", "application/json");
   return merged;
 }
-function _hashOnce(hash, message) {
-  try {
-    _checkOutputLength(hash.outputLen);
-    return hash.update(message).digest();
-  } catch (error) {
-    hash.destroy();
-    throw error;
-  }
+function isBodyInit(value) {
+  return typeof Blob !== "undefined" && value instanceof Blob || typeof FormData !== "undefined" && value instanceof FormData || typeof URLSearchParams !== "undefined" && value instanceof URLSearchParams || typeof ReadableStream !== "undefined" && value instanceof ReadableStream || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
-function _digestOutput(hash) {
-  let out;
-  try {
-    out = new Uint8Array(_checkOutputLength(hash.outputLen));
-    hash.digestInto(out);
-    return out;
-  } catch (error) {
-    if (out)
-      clean(out);
-    hash.destroy();
-    throw error;
-  }
-}
-function _wrapShortHash(stateful, maxLen, direct, onlyDefaultOpts = false) {
-  const U8_PROTOTYPE = Uint8Array.prototype;
-  const GET_PROTOTYPE = Object.getPrototypeOf;
-  const IS_VIEW = ArrayBuffer.isView;
-  const HAS_OWN = Object.prototype.hasOwnProperty;
-  const GET_TAG = Object.getOwnPropertyDescriptor(GET_PROTOTYPE(U8_PROTOTYPE), Symbol.toStringTag).get;
-  const oneShot = (msg, opts) => (
-    // These intrinsic checks cannot invoke input-controlled code: Proxies fail isView before
-    // getPrototypeOf, while subclasses, Buffer, cross-realm views, and forged metadata stay on the
-    // stateful path. Passing all checks guarantees a plain Uint8Array, so abytes(msg) is skipped.
-    onlyDefaultOpts && opts !== void 0 || !IS_VIEW(msg) || GET_PROTOTYPE(msg) !== U8_PROTOTYPE || GET_TAG.call(msg) !== "Uint8Array" || HAS_OWN.call(msg, "length") || HAS_OWN.call(msg, "buffer") || HAS_OWN.call(msg, "byteOffset") || HAS_OWN.call(msg, "byteLength") || msg.length > maxLen ? stateful(msg, opts) : direct(msg, msg.length)
-  );
-  return Object.freeze(Object.assign(oneShot, stateful));
-}
-function _initHasher(hashC, hashCons, info) {
-  const tmp = hashCons(void 0);
-  hashC.outputLen = tmp.outputLen;
-  hashC.blockLen = tmp.blockLen;
-  hashC.canXOF = tmp.canXOF;
-  hashC.create = (opts) => hashCons(opts);
-  if (info)
-    Object.assign(hashC, info);
-  return Object.freeze(hashC);
-}
-function _createHasher(hashCons, info) {
-  const hashC = (msg, opts) => {
-    const h = hashCons(opts);
-    try {
-      return h.update(msg).digest();
-    } catch (error) {
-      h.destroy();
-      throw error;
+function buildUrl2(baseUrl, path, query) {
+  const url = /^https?:\/\//i.test(path) ? sameOriginOnly(path, baseUrl) : new URL(path.replace(/^\/+/, ""), `${baseUrl}/`);
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value === void 0)
+      continue;
+    if (Array.isArray(value)) {
+      for (const item of value)
+        url.searchParams.append(key, String(item));
+    } else {
+      url.searchParams.set(key, String(value));
     }
+  }
+  return url.toString();
+}
+async function parseBody(response) {
+  if (response.status === 204)
+    return void 0;
+  const text = await response.text();
+  if (!text)
+    return void 0;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+// node_modules/@seliseblocks/client/dist/iam/iam-client.js
+var BlocksIAMClient = class {
+  http;
+  constructor(http) {
+    this.http = http;
+  }
+  /**
+   * Current authenticated IAM account from `GET /iam/v4/iam/me`.
+   * Use this for app profile bootstrapping because it returns the Blocks user record,
+   * roles, permissions, and active organization context according to the access token.
+   */
+  me() {
+    return this.http.request("/iam/v4/iam/me");
+  }
+  /**
+   * Updates the current authenticated user's IAM profile through `POST /iam/v4/iam/me`.
+   * The backend resolves the user id from the token; callers must not send another user's id.
+   */
+  updateMe(request) {
+    return this.http.request("/iam/v4/iam/me", { body: request });
+  }
+  users = {
+    /**
+     * What: creates a user through `POST /iam/v4/iam/users/create`.
+     * Why: authorized admin UIs need to invite/provision users in the active tenant/organization.
+     * How: pass IAM's create-user payload; caller permissions determine whether the API accepts it.
+     */
+    create: (request) => this.http.request("/iam/v4/iam/users/create", { body: request }),
+    /**
+     * What: updates a user through `POST /iam/v4/iam/users/{id}`.
+     * Why: authorized admin UIs need to edit IAM profile fields.
+     * How: pass the user id in the route and IAM's update payload in the body.
+     */
+    update: (id, request) => this.http.request(`/iam/v4/iam/users/${encodeURIComponent(id)}`, { body: request }),
+    /**
+     * What: deactivates a user through `POST /iam/v4/iam/users/deactivate`.
+     * Why: admin UIs need to remove access without deleting the user record.
+     * How: pass IAM's deactivate payload for the target user.
+     */
+    deactivate: (request) => this.http.request("/iam/v4/iam/users/deactivate", { body: request }),
+    /**
+     * What: activates a user through `POST /iam/v4/iam/users/activate`.
+     * Why: admin UIs need to restore access for a previously inactive account.
+     * How: pass `userId` and a non-empty `reason` -- IAM requires the reason (deactivate does
+     * not take one) and answers 400 without it.
+     */
+    activate: (request) => this.http.request("/iam/v4/iam/users/activate", { body: request }),
+    /**
+     * What: queries users through `POST /iam/v4/iam/users`.
+     * Why: IAM uses a POST-read contract for paging/filtering user lists.
+     * How: pass `pageNo`, `pageSize`, search/filter fields, or the exact IAM list payload your UI needs.
+     */
+    list: (request = {}) => this.http.request("/iam/v4/iam/users", { body: request }),
+    /**
+     * What: reads one user through `GET /iam/v4/iam/users/{id}`.
+     * Why: user detail screens need one IAM user record, optionally for a specific organization context.
+     * How: pass the user id and optional `organizationId`.
+     */
+    get: (id, options = {}) => this.http.request(`/iam/v4/iam/users/${encodeURIComponent(id)}`, {
+      query: { organizationId: options.organizationId }
+    }),
+    /**
+     * What: updates user access through `POST /iam/v4/iam/users/access`.
+     * Why: admin UIs need to grant or change roles/permissions for a user.
+     * How: pass IAM's access payload; the active token and tenant header define allowed scope.
+     */
+    updateAccess: (request) => this.http.request("/iam/v4/iam/users/access", { body: request }),
+    /**
+     * What: revokes user access through `POST /iam/v4/iam/users/revoke-access`.
+     * Why: admin UIs need to remove roles/permissions or organization access.
+     * How: pass IAM's revoke-access payload.
+     */
+    revokeAccess: (request) => this.http.request("/iam/v4/iam/users/revoke-access", { body: request }),
+    /**
+     * What: checks email availability through `POST /iam/v4/iam/email/available`.
+     * Why: signup and invite forms can validate duplicate email state before submit.
+     * How: pass `{ email }` as a signed-in user whose role has `blocks-iam::iam::email-available` -- IAM
+     * protects it since 2026-10-14 (it was public, and it reveals whether an address is registered), so a
+     * pre-login signup form cannot call it. The address travels in the body; IAM deprecated the GET form.
+     */
+    emailAvailable: (query) => this.http.request("/iam/v4/iam/email/available", {
+      body: { email: query.email ?? query.Email }
+    }),
+    /**
+     * What: checks whether a user exists through `POST /iam/v4/iam/users/exists`.
+     * Why: account and invite flows may need an existence check by email.
+     * How: pass the email string; it is sent in the body (IAM deprecated the GET form).
+     */
+    exists: (email) => this.http.request("/iam/v4/iam/users/exists", { body: { email } })
   };
-  return _initHasher(hashC, hashCons, info);
+  permissions = {
+    /**
+     * What: creates a permission through `POST /iam/v4/iam/permissions/create`.
+     * Why: authorized admin tooling may manage custom IAM permission definitions.
+     * How: pass IAM's create-permission payload.
+     */
+    create: (request) => this.http.request("/iam/v4/iam/permissions/create", { body: request }),
+    /**
+     * What: updates a permission through `POST /iam/v4/iam/permissions/{id}`.
+     * Why: admin tooling may need to edit permission metadata.
+     * How: pass the permission id and IAM's update payload.
+     */
+    update: (id, request) => this.http.request(`/iam/v4/iam/permissions/${encodeURIComponent(id)}`, { body: request }),
+    /**
+     * What: queries permissions through `POST /iam/v4/iam/permissions`.
+     * Why: IAM uses a POST-read contract for permission paging/filtering.
+     * How: pass `pageNo`, `pageSize`, search/filter fields, or IAM's exact list payload.
+     */
+    list: (request = {}) => this.http.request("/iam/v4/iam/permissions", { body: request }),
+    /**
+     * What: groups permissions by severity through `GET /iam/v4/iam/permissions/by-severity`.
+     * Why: role/access UIs often display permissions grouped by risk or category.
+     * How: call after an authorized token is available.
+     */
+    bySeverity: () => this.http.request("/iam/v4/iam/permissions/by-severity"),
+    /**
+     * What: reads one permission through `GET /iam/v4/iam/permissions/{id}`.
+     * Why: admin detail/edit screens need one permission record.
+     * How: pass the permission id from IAM.
+     */
+    get: (id) => this.http.request(`/iam/v4/iam/permissions/${encodeURIComponent(id)}`)
+  };
+  roles = {
+    /**
+     * What: creates a role through `POST /iam/v4/iam/roles/create`.
+     * Why: admin UIs need to define permission bundles users can be assigned to.
+     * How: pass IAM's create-role payload.
+     */
+    create: (request) => this.http.request("/iam/v4/iam/roles/create", { body: request }),
+    /**
+     * What: updates a role through `POST /iam/v4/iam/roles/update`.
+     * Why: admin UIs need to edit role names, metadata, or other IAM-supported fields.
+     * How: pass IAM's role update payload.
+     */
+    update: (request) => this.http.request("/iam/v4/iam/roles/update", { body: request }),
+    /**
+     * What: queries roles through `POST /iam/v4/iam/roles`.
+     * Why: IAM uses a POST-read contract for role paging/filtering.
+     * How: pass `pageNo`, `pageSize`, search/filter fields, or IAM's exact list payload.
+     */
+    list: (request = {}) => this.http.request("/iam/v4/iam/roles", { body: request }),
+    /**
+     * What: reads one role through `GET /iam/v4/iam/roles/{id}`.
+     * Why: role detail/edit screens need one IAM role record.
+     * How: pass the role id from IAM.
+     */
+    get: (id) => this.http.request(`/iam/v4/iam/roles/${encodeURIComponent(id)}`),
+    /**
+     * What: assigns permissions to a role through `POST /iam/v4/iam/roles/assign-permissions`.
+     * Why: role editors need to attach or replace permission sets.
+     * How: pass IAM's assign-permissions payload.
+     */
+    assignPermissions: (request) => this.http.request("/iam/v4/iam/roles/assign-permissions", { body: request }),
+    /**
+     * What: lists assignable roles through `GET /iam/v4/iam/roles/assignable`.
+     * Why: user-access UIs should only show roles the current user can assign.
+     * How: call after an authorized token is available.
+     */
+    assignable: () => this.http.request("/iam/v4/iam/roles/assignable")
+  };
+  resources = {
+    /**
+     * What: lists resource groups through `GET /iam/v4/iam/resource-groups`.
+     * Why: permission screens need resource grouping metadata for navigation and display.
+     * How: call after an authorized token is available.
+     */
+    groups: () => this.http.request("/iam/v4/iam/resource-groups"),
+    /**
+     * What: lists feature/resource flags through `GET /iam/v4/iam/resource/features`.
+     * Why: frontends use this to feature-gate UI based on current roles and permissions.
+     * How: pass optional query fields supported by IAM; the active token defines the user context.
+     */
+    features: (query = {}) => this.http.request("/iam/v4/iam/resource/features", { query })
+  };
+  organizations = {
+    /**
+     * What: creates an organization through `POST /iam/v4/iam/organizations/create`.
+     * Why: authorized admin UIs may need tenant organization management.
+     * How: pass IAM's create-organization payload.
+     */
+    create: (request) => this.http.request("/iam/v4/iam/organizations/create", { body: request }),
+    /**
+     * What: updates an organization through `POST /iam/v4/iam/organizations/{id}`.
+     * Why: organization settings screens need to edit metadata/config.
+     * How: pass the organization id and IAM's update payload.
+     */
+    update: (id, request) => this.http.request(`/iam/v4/iam/organizations/${encodeURIComponent(id)}`, { body: request }),
+    /**
+     * What: lists organizations through `GET /iam/v4/iam/organizations`.
+     * Why: admin UIs need organization browsing and selection.
+     * How: pass IAM's query fields -- `Page` (from 0), `PageSize`, `Filter.Search`, `Filter.IsDisabled`,
+     * `Filter.ParentOrganizationId`, `Filter.Ids` (an array). IAM refuses any `Filter.*` field unless
+     * `Filter.Search` is a non-empty term; to filter without a search, filter the returned list instead.
+     */
+    list: (query = {}) => this.http.request("/iam/v4/iam/organizations", { query }),
+    /**
+     * What: reads one organization through `GET /iam/v4/iam/organizations/{id}`.
+     * Why: organization detail screens need one organization record.
+     * How: pass the organization id from IAM.
+     */
+    get: (id) => this.http.request(`/iam/v4/iam/organizations/${encodeURIComponent(id)}`),
+    /**
+     * What: lists current-user organizations through `GET /iam/v4/iam/organizations/my`.
+     * Why: apps need available organizations for org switchers and context selectors.
+     * How: call with the current user's access token.
+     */
+    my: () => this.http.request("/iam/v4/iam/organizations/my"),
+    /**
+     * What: reads organization configuration through `GET /iam/v4/iam/organizations/config`.
+     * Why: settings screens need the active organization's current configuration.
+     * How: call with an authorized token in the desired organization context.
+     */
+    getConfig: () => this.http.request("/iam/v4/iam/organizations/config"),
+    /**
+     * What: saves organization configuration through `POST /iam/v4/iam/organizations/config`.
+     * Why: settings screens need to persist organization-level behavior.
+     * How: pass IAM's organization config payload.
+     */
+    saveConfig: (request) => this.http.request("/iam/v4/iam/organizations/config", { body: request })
+  };
+  signupSettings = {
+    /**
+     * What: reads signup settings through `GET /iam/v4/iam/signup-settings`.
+     * Why: public signup screens need tenant policy before a user is authenticated.
+     * How: call without an access token; the SDK still sends `x-blocks-key`.
+     */
+    get: () => this.http.request("/iam/v4/iam/signup-settings", { auth: false }),
+    /**
+     * What: saves signup settings through `POST /iam/v4/iam/signup-settings`.
+     * Why: admin/settings screens need to configure signup policy.
+     * How: pass IAM's signup-settings payload with an authorized token.
+     */
+    save: (request) => this.http.request("/iam/v4/iam/signup-settings", { body: request })
+  };
+};
+
+// node_modules/@seliseblocks/client/dist/localization/localization-client.js
+var LOCALIZATION_API = "/localization/v4";
+var BlocksLocalizationClient = class {
+  http;
+  dictionaries = /* @__PURE__ */ new Map();
+  activeLanguage = "";
+  constructor(http) {
+    this.http = http;
+  }
+  /**
+   * What: lists available languages through `GET /localization/v4/Language/Gets`.
+   * Why: apps need tenant-supported cultures for language pickers and startup locale selection.
+   * How: call without an access token; the SDK still sends `x-blocks-key`.
+   */
+  languages() {
+    return this.http.request(`${LOCALIZATION_API}/Language/Gets`, {
+      auth: false
+    });
+  }
+  /**
+   * What: lists available localization modules through `GET /localization/v4/Module/Gets`.
+   * Why: apps can discover which translation bundles exist for the tenant.
+   * How: call without an access token; the SDK still sends `x-blocks-key`.
+   */
+  modules() {
+    return this.http.request(`${LOCALIZATION_API}/Module/Gets`, {
+      auth: false
+    });
+  }
+  /**
+   * What: loads one module dictionary through `GET /localization/v4/Key/GetUilmFile`.
+   * Why: framework-neutral apps need raw translation dictionaries without adopting a specific i18n library.
+   * How: pass `moduleName` and `language`; the SDK normalizes string values and caches the dictionary in this client instance.
+   */
+  async translations(moduleName, language) {
+    const result = await this.http.request(`${LOCALIZATION_API}/Key/GetUilmFile`, {
+      auth: false,
+      query: { Language: language, ModuleName: moduleName }
+    });
+    const dictionary = normalizeDictionary(result);
+    this.dictionaries.set(cacheKey(language, moduleName), dictionary);
+    this.activeLanguage = language;
+    return dictionary;
+  }
+  /**
+   * What: lists languages resolved for the active Blocks tenant through `GET /localization/v4/Language/GetLanguagesForCurrentTenant`.
+   * Why: multi-tenant apps should show the languages actually enabled for the tenant behind the current `x-blocks-key`.
+   * How: call during app startup or settings screen load; the SDK sends `x-blocks-key` and the caller access token when configured.
+   */
+  languagesForCurrentTenant() {
+    return this.http.request(`${LOCALIZATION_API}/Language/GetLanguagesForCurrentTenant`);
+  }
+  /**
+   * What: lists localization modules resolved for the active Blocks tenant through `GET /localization/v4/Module/GetModulesForCurrentTenant`.
+   * Why: apps can discover tenant-scoped bundles such as `common`, `dashboard`, or feature modules before loading translations.
+   * How: call with the configured client; the tenant is selected by `x-blocks-key`, not by a `ProjectKey` query/body value.
+   */
+  modulesForCurrentTenant() {
+    return this.http.request(`${LOCALIZATION_API}/Module/GetModulesForCurrentTenant`);
+  }
+  /**
+   * What: loads the authorized cloud UILM dictionary through `GET /localization/v4/Key/GetCloudUilmFile`.
+   * Why: signed-in app surfaces can load protected tenant dictionaries while keeping session/token ownership in the caller app.
+   * How: pass `moduleName` and `language`; the SDK sends the caller access token when configured, normalizes string values, and caches the result for `t()`.
+   */
+  async cloudTranslations(moduleName, language) {
+    const result = await this.http.request(`${LOCALIZATION_API}/Key/GetCloudUilmFile`, {
+      query: { Language: language, ModuleName: moduleName }
+    });
+    const dictionary = normalizeDictionary(result);
+    this.dictionaries.set(cacheKey(language, moduleName), dictionary);
+    this.activeLanguage = language;
+    return dictionary;
+  }
+  /**
+   * What: retrieves exact localization key records through `POST /localization/v4/Key/GetsByKeyNames`.
+   * Why: apps sometimes need key metadata or selected translations without downloading a whole module dictionary.
+   * How: pass `keyNames` and optional `moduleId`; the SDK posts the body as-is except it removes any accidental `ProjectKey`/`projectKey`.
+   */
+  keysByNames(request) {
+    return this.http.request(`${LOCALIZATION_API}/Key/GetsByKeyNames`, {
+      body: withoutProjectKey2(request),
+      method: "POST"
+    });
+  }
+  /**
+   * What: loads multiple module dictionaries and merges them.
+   * Why: most apps need several translation modules during startup.
+   * How: pass a language and module list; later modules overwrite earlier keys if the same key appears twice.
+   */
+  async load(language, modules) {
+    const dictionaries = await Promise.all(modules.map((moduleName) => this.translations(moduleName, language)));
+    return Object.assign({}, ...dictionaries);
+  }
+  /**
+   * What: loads multiple authorized cloud UILM dictionaries and merges them.
+   * Why: signed-in runtime areas can hydrate all protected translation modules needed for a screen in one app-level call.
+   * How: pass a language and module list; later modules overwrite earlier keys if the same key appears twice.
+   */
+  async loadCloud(language, modules) {
+    const dictionaries = await Promise.all(modules.map((moduleName) => this.cloudTranslations(moduleName, language)));
+    return Object.assign({}, ...dictionaries);
+  }
+  /**
+   * What: resolves a translated string from dictionaries already loaded by `translations()` or `load()`.
+   * Why: simple apps can read labels without adding a framework-specific localization package.
+   * How: pass a key, optional fallback, and optional `language`/`moduleName`; missing keys return fallback or the key.
+   */
+  t(key, fallback, options = {}) {
+    const language = options.language ?? this.activeLanguage;
+    if (options.moduleName) {
+      return this.dictionaries.get(cacheKey(language, options.moduleName))?.[key] ?? fallback ?? key;
+    }
+    for (const [dictionaryKey, dictionary] of this.dictionaries) {
+      if (language && !dictionaryKey.startsWith(`${language}:`))
+        continue;
+      const value = dictionary[key];
+      if (value)
+        return value;
+    }
+    return fallback ?? key;
+  }
+};
+function normalizeDictionary(value) {
+  if (typeof value === "object" && value) {
+    const record = value;
+    if (typeof record.data === "object" && record.data)
+      return stringifyValues(record.data);
+    return stringifyValues(record);
+  }
+  return {};
 }
-function _createXOFHasher(hashCons, info) {
-  const hashC = (msg, opts) => _hashOnce(hashCons(opts), msg);
-  return _initHasher(hashC, hashCons, info);
+function stringifyValues(record) {
+  const result = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === "string")
+      result[key] = value;
+  }
+  return result;
 }
-function randomBytes(bytesLength = 32) {
-  anumber(bytesLength, "bytesLength");
-  const cr = typeof globalThis === "object" ? globalThis.crypto : null;
-  if (typeof cr?.getRandomValues !== "function")
-    throw new Error("crypto.getRandomValues must be defined");
-  if (bytesLength > 65536)
-    throw new RangeError(`"bytesLength" expected <= 65536, got ${bytesLength}`);
-  return cr.getRandomValues(new Uint8Array(bytesLength));
+function cacheKey(language, moduleName) {
+  return `${language}:${moduleName}`;
 }
-var oidNist = (suffix) => ({
-  // Current NIST hashAlgs suffixes used here fit in one DER subidentifier octet.
-  // Larger suffix values would need base-128 OID encoding and a different length byte.
-  oid: Uint8Array.from([6, 9, 96, 134, 72, 1, 101, 3, 4, 2, suffix])
+function withoutProjectKey2(value) {
+  const clone = { ...value };
+  delete clone.ProjectKey;
+  delete clone.projectKey;
+  return clone;
+}
+
+// node_modules/@seliseblocks/client/dist/logic/route.js
+function trimSlashes(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "/")
+    start++;
+  while (end > start && value[end - 1] === "/")
+    end--;
+  return value.slice(start, end);
+}
+
+// node_modules/@seliseblocks/client/dist/logic/functions-client.js
+var FUNCTION_API = "/api/fn";
+var BlocksFunctionError = class extends BlocksApiError {
+  code;
+  fix;
+  requestId;
+  /** Seconds the platform asked to wait (`Retry-After`, on 429/503), when it said. */
+  retryAfterSeconds;
+  /**
+   * True when the same call may work later without a change: 429 (rate limit), 502/503 (starting after sleep,
+   * busy, unavailable) and 504 (`FN_TIMEOUT`). False for a 503 that needs someone to act first (`FN_TENANT_PAUSED`,
+   * `FN_FUNCTION_PAUSED`, `FN_PROJECT_NOT_READY`): waiting does not help. A function that is not idempotent should not be called again blindly.
+   */
+  retryable;
+  constructor(status, statusText, body, retryAfterSeconds) {
+    super(status, statusText, body);
+    this.name = "BlocksFunctionError";
+    this.code = body.code;
+    this.fix = body.fix;
+    this.requestId = body.requestId;
+    if (retryAfterSeconds !== void 0)
+      this.retryAfterSeconds = retryAfterSeconds;
+    this.retryable = RETRYABLE_STATUS.has(status) && !NEEDS_ACTION_CODES.has(body.code);
+  }
+};
+var RETRYABLE_STATUS = /* @__PURE__ */ new Set([429, 502, 503, 504]);
+var NEEDS_ACTION_CODES = /* @__PURE__ */ new Set(["FN_TENANT_PAUSED", "FN_FUNCTION_PAUSED", "FN_PROJECT_NOT_READY"]);
+function retryAfterOf(headers) {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw)
+    return void 0;
+  if (/^\d+$/.test(raw))
+    return Number(raw);
+  const at = /[a-z]/i.test(raw) ? Date.parse(raw) : Number.NaN;
+  return Number.isNaN(at) ? void 0 : Math.max(0, Math.ceil((at - Date.now()) / 1e3));
+}
+var BlocksFunctionsClient = class {
+  http;
+  apiUrl;
+  constructor(http, apiUrl) {
+    this.http = http;
+    this.apiUrl = apiUrl;
+  }
+  /**
+   * What: the absolute public URL of a function (optionally with a sub-path).
+   * Why: third parties (webhooks, other backends) call the function directly and need its address.
+   * How: `target` is a function id, or a custom route path the function declares (`orders/42`).
+   * Callers send this project's `x-blocks-key`, plus a Blocks bearer token unless the function is public.
+   */
+  url(target, path) {
+    return `${this.apiUrl}${routeOf(target, path)}`;
+  }
+  /**
+   * What: calls a function and returns its answer (status, headers, body).
+   * Why: functions answer synchronously, and some callers need the status or a header, not just the value.
+   * How: `target` is a function id or a declared custom route path. A non-2xx answer with the platform's
+   * error body `{ code, message, fix, requestId }` throws `BlocksFunctionError`; any other non-2xx
+   * (a status the function chose itself, a gateway page) throws `BlocksApiError`.
+   */
+  async invoke(target, options = {}) {
+    const response = await this.invokeRaw(target, options);
+    const body = await parseBody(response);
+    if (!response.ok)
+      throw errorOf(response, body);
+    const requestId = response.headers.get("x-request-id") ?? void 0;
+    return { status: response.status, headers: response.headers, body, ...requestId ? { requestId } : {} };
+  }
+  /**
+   * What: calls a function and returns the unread `Response`.
+   * Why: a streaming function (an `async function*` handler) sends its pieces as they come; reading
+   * them needs the body stream, which `invoke` buffers.
+   * How: same request as `invoke`. Pass `headers: { Accept: "text/event-stream" }` for Server-Sent
+   * Events; otherwise the pieces arrive as chunked text. Never throws on a non-2xx status -- check `response.ok`.
+   */
+  invokeRaw(target, options = {}) {
+    const headers = new Headers(options.headers);
+    if (!headers.has("Accept"))
+      headers.set("Accept", "application/json");
+    return this.http.send(routeOf(target, options.path), {
+      auth: options.auth,
+      body: options.body,
+      headers,
+      method: options.method ?? "POST",
+      query: options.query,
+      signal: options.signal
+    });
+  }
+  /**
+   * What: calls a function and returns its value.
+   * Why: most callers want the handler's return value, not the transport details.
+   * How: the answer's body, parsed. Errors throw as in `invoke` (`BlocksFunctionError` for the
+   * `{ code, message, fix, requestId }` body).
+   */
+  async call(target, options = {}) {
+    return (await this.invoke(target, options)).body;
+  }
+};
+function errorOf(response, body) {
+  if (isErrorBody(body))
+    return new BlocksFunctionError(response.status, response.statusText, body, retryAfterOf(response.headers));
+  return new BlocksApiError(response.status, response.statusText, body);
+}
+function isErrorBody(body) {
+  if (typeof body !== "object" || body === null)
+    return false;
+  const record = body;
+  return typeof record.code === "string" && typeof record.message === "string" && typeof record.requestId === "string" && typeof record.fix === "string";
+}
+function routeOf(target, path) {
+  const root = trimSlashes(target ?? "");
+  if (!root)
+    throw new Error("A function id or route path is required.");
+  const suffix = trimSlashes(path ?? "");
+  const joined = suffix ? `${root}/${suffix}` : root;
+  return `${FUNCTION_API}/${joined.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+// node_modules/@seliseblocks/client/dist/logic/proxy-client.js
+var PROXY_GATEWAY_API = "/logic/v4/proxy/gateway";
+var BlocksProxyClient = class {
+  http;
+  apiUrl;
+  constructor(http, apiUrl) {
+    this.http = http;
+    this.apiUrl = apiUrl;
+  }
+  /**
+   * What: the absolute gateway URL of a proxy route.
+   * Why: other backends and tools call the proxy directly.
+   * How: callers send this project's `x-blocks-key`, plus a Blocks bearer token unless the proxy is Public.
+   */
+  url(slug, path) {
+    return `${this.apiUrl}${routeOf2(slug, path)}`;
+  }
+  /**
+   * What: calls the upstream through the proxy and returns the parsed response body.
+   * Why: app code reaches a third-party API without holding its URL or keys.
+   * How: `method` (default GET) must be one the proxy allows and `path` must match a declared route.
+   * Non-2xx -- the upstream's own errors, and gateway refusals with `PROXY_GATEWAY_<OUTCOME>` codes
+   * (401 no/invalid token, 403 access rules or undeclared route, 404 unknown or disabled proxy, 405
+   * method not allowed, 413 body over 1 MB, 422 body not mergeable, 429 rate limit with
+   * `Retry-After`, 502/503/504 upstream failure/unavailable/timeout) -- throws `BlocksApiError`.
+   */
+  request(slug, options = {}) {
+    return this.http.request(routeOf2(slug, options.path), {
+      auth: options.auth,
+      body: options.body,
+      headers: options.headers,
+      method: options.method ?? "GET",
+      query: options.query,
+      signal: options.signal
+    });
+  }
+  /**
+   * What: the same call, returning the unread `Response`.
+   * Why: for non-JSON upstream bodies (files, streams) or when headers such as `Retry-After` matter.
+   * How: never throws on a non-2xx status -- check `response.ok`.
+   */
+  requestRaw(slug, options = {}) {
+    return this.http.send(routeOf2(slug, options.path), {
+      auth: options.auth,
+      body: options.body,
+      headers: options.headers,
+      method: options.method ?? "GET",
+      query: options.query,
+      signal: options.signal
+    });
+  }
+};
+function routeOf2(slug, path) {
+  if (!slug)
+    throw new Error("A proxy slug is required.");
+  const suffix = trimSlashes(path ?? "");
+  const root = `${PROXY_GATEWAY_API}/${encodeURIComponent(slug)}`;
+  return suffix ? `${root}/${suffix}` : root;
+}
+
+// node_modules/@seliseblocks/client/dist/logic/logic-client.js
+var BlocksLogicClient = class {
+  functions;
+  proxy;
+  constructor(http, apiUrl) {
+    this.functions = new BlocksFunctionsClient(http, apiUrl);
+    this.proxy = new BlocksProxyClient(http, apiUrl);
+  }
+};
+
+// node_modules/@seliseblocks/client/dist/mail/mail-client.js
+var MAIL_API = "/logic/v4/Mail";
+var BlocksMailClient = class {
+  http;
+  constructor(http) {
+    this.http = http;
+  }
+  /**
+   * What: sends an email through `POST /logic/v4/Mail/Send` using the tenant's default mail configuration.
+   * Why: app code needs to trigger transactional email (welcome, password reset, alerts) without managing SMTP directly.
+   * How: pass recipients plus `purpose`/`language` to select the right template, and `subjectDataContext`/`bodyDataContext` for placeholder values.
+   */
+  send(request) {
+    return this.http.request(`${MAIL_API}/Send`, { body: request });
+  }
+  /**
+   * What: sends an email through `POST /logic/v4/Mail/SendToAny`.
+   * Why: some sends need a provider-routing hint the default `send` doesn't take, such as marking a test send.
+   * How: same fields as `send`, plus `isTestMail`.
+   */
+  sendToAny(request) {
+    return this.http.request(`${MAIL_API}/SendToAny`, { body: request });
+  }
+};
+
+// node_modules/@seliseblocks/client/dist/mfa/mfa-client.js
+var MFA_API = "/iam/v4/mfa";
+var BlocksMfaClient = class {
+  http;
+  constructor(http) {
+    this.http = http;
+  }
+  /**
+   * What: reads the tenant's current MFA policy through `GET /iam/v4/mfa/config`.
+   * Why: consumer apps can check whether MFA is enabled/required before prompting enrollment.
+   * How: call with an authorized token; the SDK returns IAM's policy shape as-is.
+   */
+  config() {
+    return this.http.request(`${MFA_API}/config`);
+  }
+  /**
+   * What: saves the tenant's MFA policy through `POST /iam/v4/mfa/config`.
+   * Why: tenant admin/settings screens need to turn MFA on/off, require it for specific roles,
+   * or configure backup codes -- this is not a user self-service action.
+   * How: pass IAM's full config payload with an authorized, sufficiently-privileged token.
+   */
+  saveConfig(request) {
+    return this.http.request(`${MFA_API}/config`, { body: request });
+  }
+  totp = {
+    /**
+     * What: starts TOTP enrollment through `POST /iam/v4/mfa/totp/setup`.
+     * Why: authenticator-app enrollment needs a secret/QR payload from IAM before the user can scan it.
+     * How: call for the signed-in user, then render IAM's returned secret/QR data in your enrollment UI.
+     */
+    setup: () => this.http.request(`${MFA_API}/totp/setup`, { method: "POST" }),
+    /**
+     * What: confirms TOTP enrollment through `POST /iam/v4/mfa/totp/verify-setup`.
+     * Why: IAM must confirm the user's authenticator app is correctly configured before enabling TOTP.
+     * How: pass the 6-digit `code` the user typed from their authenticator app.
+     */
+    verifySetup: (request) => this.http.request(`${MFA_API}/totp/verify-setup`, { body: request })
+  };
+  /**
+   * What: sends an OTP challenge through `POST /iam/v4/mfa/generate`.
+   * Why: email/SMS-based MFA needs IAM to issue and deliver a one-time code before verification.
+   * How: pass the target `mfaType`; IAM returns an `mfaId` to pass to `verify`/`resend`.
+   */
+  generate(request) {
+    return this.http.request(`${MFA_API}/generate`, { body: request });
+  }
+  /**
+   * What: resends a pending OTP through `POST /iam/v4/mfa/resend`.
+   * Why: users may not receive the first code (SMS delay, spam filtering) and need a retry.
+   * How: pass the `mfaId` returned from `generate`.
+   */
+  resend(request) {
+    return this.http.request(`${MFA_API}/resend`, { body: request });
+  }
+  /**
+   * What: verifies an OTP or step-up challenge through `POST /iam/v4/mfa/verify`.
+   * Why: login and sensitive in-app actions need this to confirm the code the user entered.
+   * How: pass `mfaId`, `verificationCode`, and `authType`; set `isFromTokenCall` when verifying as part of a token/login exchange rather than a standalone check.
+   */
+  verify(request) {
+    return this.http.request(`${MFA_API}/verify`, { body: request });
+  }
+  /**
+   * What: sets the signed-in user's active MFA method through `PUT /iam/v4/mfa/method`.
+   * Why: users who have enrolled more than one method need to switch which one is active.
+   * How: pass the `mfaType` to activate; enroll it first (e.g. via `totp.setup`/`verifySetup`) if it isn't already.
+     * Careful: IAM only branches on TOTP (1) and Email (2) here -- every other value falls through to its
+     * disable path and turns the user's MFA off. Use `disable()` when that is the intent.
+   */
+  setMethod(request) {
+    return this.http.request(`${MFA_API}/method`, {
+      body: request,
+      method: "PUT"
+    });
+  }
+  /**
+   * What: disables MFA for the signed-in user through `POST /iam/v4/mfa/disable`.
+   * Why: users need a self-service way to turn MFA off when the tenant's policy allows opt-out.
+   * How: call with an authorized token; IAM enforces whether opt-out is permitted for this tenant/role.
+   */
+  disable() {
+    return this.http.request(`${MFA_API}/disable`, { method: "POST" });
+  }
+  backupCodes = {
+    /**
+     * What: lists the signed-in user's backup codes through `GET /iam/v4/mfa/backup-codes`.
+     * Why: account-security screens need to show how many unused recovery codes remain.
+     * How: call with an authorized token.
+     */
+    list: () => this.http.request(`${MFA_API}/backup-codes`),
+    /**
+     * What: generates a fresh set of backup codes through `POST /iam/v4/mfa/backup-codes/generate`.
+     * Why: users need recovery codes for when their primary MFA method is unavailable.
+     * How: call once TOTP/OTP is enrolled; treat the response as sensitive and show it to the user only once.
+     */
+    generate: () => this.http.request(`${MFA_API}/backup-codes/generate`, { method: "POST" }),
+    /**
+     * What: consumes one backup code through `POST /iam/v4/mfa/backup-codes/use`.
+     * Why: lets a user complete login/step-up when their primary MFA method is unavailable.
+     * How: pass the signed-in `userId` and the backup `code` the user entered; each code is single-use.
+     */
+    use: (request) => this.http.request(`${MFA_API}/backup-codes/use`, { body: request })
+  };
+};
+
+// node_modules/@seliseblocks/client/dist/notifier/notifier-client.js
+var NOTIFIER_API = "/logic/v4/Notifier";
+var BlocksNotifierClient = class {
+  http;
+  constructor(http) {
+    this.http = http;
+  }
+  /**
+   * What: pushes a notification through `POST /logic/v4/Notifier/Notify`.
+   * Why: app code needs to notify specific users/roles, or everyone subscribed to a filter, in real time with an offline/persisted fallback.
+   * How: name a `configurationName` from the tenant's notification configurations, target with at least one of
+   * `userIds`/`roles`/`organizationIds`/`subscriptionFilters`, and pass `denormalizedPayload`; set
+   * `saveDenormalizedPayloadAsAnObject` if it is a JSON string clients should receive parsed. `connectionId`,
+   * `responseKey` and `responseValue` -- required strings server-side -- are filled with defaults when omitted.
+   * Call it as a signed-in user whose role has `blocks-logic::notifier::send`: since 2026-10-24 blocks-logic
+   * refuses a send (401) that has neither that permission nor the services' internal sender secret.
+   */
+  notify(request) {
+    const body = { connectionId: "server", responseKey: "notification", responseValue: "notification", ...request };
+    return this.http.request(`${NOTIFIER_API}/Notify`, { body });
+  }
+  /**
+   * What: reads unread notifications matching a subscription filter through `GET /logic/v4/Notifier/GetUnreadNotificationsBySubscriptionFilter`.
+   * Why: clients that subscribe by filter (rather than by user id) need to catch up on what they missed while offline.
+   * How: pass `userId` and the same `subscriptionFilterData` shape used with `notify`. Swagger documents this endpoint
+   * as GET with a JSON body, which the Fetch spec forbids -- the SDK sends the same fields as a flattened query string instead.
+   */
+  getUnreadNotificationsBySubscriptionFilter(request) {
+    return this.http.request(`${NOTIFIER_API}/GetUnreadNotificationsBySubscriptionFilter`, {
+      query: {
+        OrderBy: request.orderBy,
+        "SubscriptionFilterData.ActionName": request.subscriptionFilterData?.actionName,
+        "SubscriptionFilterData.Context": request.subscriptionFilterData?.context,
+        "SubscriptionFilterData.Value": request.subscriptionFilterData?.value,
+        UserId: request.userId
+      }
+    });
+  }
+  /**
+   * What: lists the signed-in user's notifications through `GET /logic/v4/Notifier/GetNotifications`.
+   * Why: notification-inbox UIs need paged, sortable, filterable access plus unread/total counts.
+   * How: pass paging/sort/filter options; omit them for the API's defaults.
+   */
+  getNotifications(options = {}) {
+    return this.http.request(`${NOTIFIER_API}/GetNotifications`, {
+      query: {
+        Filter: options.filter,
+        IsUnreadOnly: options.isUnreadOnly,
+        Page: options.page,
+        PageSize: options.pageSize,
+        "Sort.IsDescending": options.sortDescending,
+        "Sort.Property": options.sortBy
+      }
+    });
+  }
+  /**
+   * What: marks every notification read through `POST /logic/v4/Notifier/MarkAllNotificationAsRead`.
+   * Why: inbox UIs offer a bulk "mark all as read" action.
+   * How: call with an authorized token for the signed-in user.
+   */
+  markAllNotificationAsRead() {
+    return this.http.request(`${NOTIFIER_API}/MarkAllNotificationAsRead`, { method: "POST" });
+  }
+  /**
+   * What: marks one notification read through `POST /logic/v4/Notifier/MarkNotificationAsRead`.
+   * Why: inbox UIs mark individual notifications read as the user views them.
+   * How: pass the notification's `id`.
+   */
+  markNotificationAsRead(request) {
+    return this.http.request(`${NOTIFIER_API}/MarkNotificationAsRead`, { body: request });
+  }
+};
+
+// node_modules/@seliseblocks/client/dist/client.js
+function createBlocksClient(config) {
+  const normalized = normalizeConfig(config);
+  const auth = new BlocksAuthenticationClient(normalized, config.fetch);
+  const http = new BlocksHttpClient(normalized, auth, config.fetch);
+  const { accessToken: _accessToken, onUnauthorized: _onUnauthorized, ...publicConfig } = normalized;
+  return {
+    auth,
+    config: publicConfig,
+    data: new BlocksDataClient(http),
+    http,
+    iam: new BlocksIAMClient(http),
+    localization: new BlocksLocalizationClient(http),
+    logic: new BlocksLogicClient(http, normalized.apiUrl),
+    mail: new BlocksMailClient(http),
+    mfa: new BlocksMfaClient(http),
+    notifier: new BlocksNotifierClient(http)
+  };
+}
+function normalizeConfig(config) {
+  if (!config.apiUrl)
+    throw new Error("Blocks client requires apiUrl.");
+  if (!config.xBlocksKey)
+    throw new Error("Blocks client requires xBlocksKey.");
+  return {
+    accessToken: config.accessToken,
+    apiUrl: trimTrailingSlash(config.apiUrl),
+    appDomain: config.appDomain,
+    onUnauthorized: config.onUnauthorized,
+    oidc: config.oidc ? {
+      ...config.oidc,
+      redirectUri: config.oidc.redirectUri ?? browserRedirectUri(),
+      scope: config.oidc.scope ?? "openid profile"
+    } : void 0,
+    xBlocksKey: config.xBlocksKey
+  };
+}
+function browserRedirectUri() {
+  if (typeof window === "undefined") {
+    throw new Error("OIDC redirectUri is required outside a browser.");
+  }
+  return `${window.location.origin}/login/callback`;
+}
+function trimTrailingSlash(value) {
+  return value.replace(/\/+$/, "");
+}
+
+// src/lib/blocks/config.ts
+var runtimeOverride = typeof window !== "undefined" ? window.__MR_VAULT_BLOCKS_CONFIG__ ?? {} : {};
+var blocksConfig = {
+  apiUrl: runtimeOverride.apiUrl || "https://api.seliseblocks.com",
+  xBlocksKey: runtimeOverride.xBlocksKey || "D3624fe80c197453893d2dbc478e8e76d",
+  appDomain: runtimeOverride.appDomain || (typeof window !== "undefined" ? window.location.origin : "https://dxtabn-exboa.slsblx.com"),
+  oidcUrl: runtimeOverride.oidcUrl || "https://iam.seliseblocks.com",
+  oidcClientId: runtimeOverride.oidcClientId || "8db01e2d-14dc-4061-bd80-fbd844ed7d14",
+  oidcScope: runtimeOverride.oidcScope || "openid profile offline_access",
+  redirectPath: runtimeOverride.redirectPath || "/login/callback"
+};
+function getRedirectUri() {
+  return `${blocksConfig.appDomain.replace(/\/+$/, "")}${blocksConfig.redirectPath}`;
+}
+
+// src/lib/blocks/client.ts
+var inMemoryAccessToken;
+function setInMemoryAccessToken(token) {
+  inMemoryAccessToken = token;
+}
+var blocksClient = createBlocksClient({
+  accessToken: () => inMemoryAccessToken,
+  apiUrl: blocksConfig.apiUrl,
+  appDomain: blocksConfig.appDomain,
+  oidc: {
+    clientId: blocksConfig.oidcClientId,
+    scope: blocksConfig.oidcScope,
+    url: blocksConfig.oidcUrl
+  },
+  xBlocksKey: blocksConfig.xBlocksKey
 });
 
-// node_modules/@noble/curves/utils.js
-function aarray(item, title, inner = () => {
-}) {
-  if (!Array.isArray(item))
-    throw new TypeError(`"${title}" expected array, got type=${typeof item}`);
-  for (let i = 0; i < item.length; i++)
-    inner(item[i], `${title}[${i}]`);
-  return item;
-}
-var abytes2 = (value, length, title) => abytes(value, length, title);
-var anumber2 = anumber;
-function aobject2(value, title = "object") {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || ArrayBuffer.isView(value) || Object.prototype.toString.call(value) !== "[object Object]")
-    throw new TypeError(title === "object" ? "expected valid options object" : `"${title}" expected object, got type=${typeof value}`);
-  return value;
-}
-var hasOwn2 = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-function _getOwnOption(options, key) {
-  const o = options;
-  if (hasOwn2(o, key))
-    return options[key];
-  if (!(key in o))
-    return void 0;
-  for (let p = Object.getPrototypeOf(o); p !== null; p = Object.getPrototypeOf(p)) {
-    if (!hasOwn2(p, key))
-      continue;
-    if (p === Object.prototype)
-      return void 0;
-    throw new TypeError(`param "${String(key)}" is invalid: expected own property`);
-  }
-  return void 0;
-}
-function afunction(value, title) {
-  if (typeof value !== "function")
-    throw new TypeError(`"${title}" is invalid: expected function, got ${typeof value}`);
-  return value;
-}
-var bytesToHex2 = bytesToHex;
-var concatBytes2 = (...arrays) => concatBytes(...arrays);
-var hexToBytes2 = (hex) => hexToBytes(hex);
-var isBytes2 = isBytes;
-var randomBytes2 = (bytesLength) => randomBytes(bytesLength);
-var _0n = /* @__PURE__ */ BigInt(0);
-var _1n = /* @__PURE__ */ BigInt(1);
-var atitle2 = (title) => title ? `"${title}" ` : "";
-function abool2(value, title = "") {
-  if (typeof value !== "boolean")
-    throw new TypeError(atitle2(title) + "expected boolean, got type=" + typeof value);
-  return value;
-}
-function abignumber(n) {
-  if (typeof n === "bigint") {
-    if (!isPosBig(n))
-      throw new RangeError("positive bigint expected, got " + n);
-  } else
-    anumber2(n);
-  return n;
-}
-function asafenumber(value, title = "") {
-  if (typeof value !== "number") {
-    const prefix = title && `"${title}" `;
-    throw new TypeError(prefix + "expected number, got type=" + typeof value);
-  }
-  if (!Number.isSafeInteger(value)) {
-    const prefix = title && `"${title}" `;
-    throw new RangeError(prefix + "expected safe integer, got " + value);
-  }
-}
-function hexToNumber(hex) {
-  if (typeof hex !== "string")
-    throw new TypeError("hex string expected, got " + typeof hex);
-  return hex === "" ? _0n : BigInt("0x" + hex);
-}
-function bytesToNumberBE(bytes) {
-  return hexToNumber(bytesToHex(bytes));
-}
-function bytesToNumberLE(bytes) {
-  return hexToNumber(bytesToHex(copyBytes(abytes(bytes)).reverse()));
-}
-function numberToBytesBE(n, len) {
-  anumber(len);
-  if (len === 0)
-    throw new Error("zero output length is invalid");
-  n = abignumber(n);
-  const expectedLen = len * 2;
-  const hex = n.toString(16);
-  if (hex.length > expectedLen)
-    throw new RangeError("number is too large");
-  return hexToBytes(hex.padStart(expectedLen, "0"));
-}
-function numberToBytesLE(n, len) {
-  return numberToBytesBE(n, len).reverse();
-}
-function copyBytes(bytes) {
-  return Uint8Array.from(abytes2(bytes));
-}
-function asciiToBytes(ascii) {
-  if (typeof ascii !== "string")
-    throw new TypeError("ascii string expected, got " + typeof ascii);
-  return Uint8Array.from(ascii, (c, i) => {
-    const charCode = c.charCodeAt(0);
-    if (c.length !== 1 || charCode > 127) {
-      throw new RangeError(`string contains non-ASCII character "${ascii[i]}" with code ${charCode} at position ${i}`);
-    }
-    return charCode;
-  });
-}
-function isPosBig(n) {
-  return typeof n === "bigint" && _0n <= n;
-}
-function inRange(n, min, max) {
-  return isPosBig(n) && isPosBig(min) && isPosBig(max) && min <= n && n < max;
-}
-function aInRange(title, n, min, max) {
-  if (!inRange(n, min, max))
-    throw new RangeError("expected valid " + title + ": " + min + " <= n < " + max + ", got " + n);
-}
-function bitLen(n) {
-  if (n < _0n)
-    throw new Error("expected non-negative bigint, got " + n);
-  return n === _0n ? 0 : n.toString(2).length;
-}
-var bitMask = (n) => {
-  anumber2(n, "n");
-  return (_1n << BigInt(n)) - _1n;
-};
-function validateObject(object, fields = {}, optFields = {}, title = "object") {
-  aobject2(object, title);
-  aobject2(fields, "fields");
-  aobject2(optFields, "optFields");
-  function checkField(fieldName, expectedType, isOpt) {
-    const label = title === "object" ? `param "${String(fieldName)}"` : `"${title}.${String(fieldName)}"`;
-    let val;
-    if (!isOpt && expectedType === "function") {
-      val = object[fieldName];
-    } else {
-      try {
-        val = _getOwnOption(object, fieldName);
-      } catch {
-        throw new TypeError(`${label} is invalid: expected own property`);
-      }
-    }
-    if (isOpt && val === void 0)
-      return;
-    const current = typeof val;
-    if (current !== expectedType || val === null)
-      throw new TypeError(`${label} is invalid: expected ${expectedType}, got ${current}`);
-  }
-  const iter = (f, isOpt) => Object.entries(f).forEach(([k, v]) => checkField(k, v, isOpt));
-  iter(fields, false);
-  iter(optFields, true);
-}
-
-// node_modules/@noble/curves/abstract/modular.js
-var _0n2 = /* @__PURE__ */ BigInt(0);
-var _1n2 = /* @__PURE__ */ BigInt(1);
-var _2n = /* @__PURE__ */ BigInt(2);
-var _3n = /* @__PURE__ */ BigInt(3);
-var _4n = /* @__PURE__ */ BigInt(4);
-var _5n = /* @__PURE__ */ BigInt(5);
-var _7n = /* @__PURE__ */ BigInt(7);
-var _8n = /* @__PURE__ */ BigInt(8);
-var _9n = /* @__PURE__ */ BigInt(9);
-var _15n = /* @__PURE__ */ BigInt(15);
-var _16n = /* @__PURE__ */ BigInt(16);
-var POW_WINDOWED_MIN = /* @__PURE__ */ BigInt("0x10000000000000000");
-function mod(a, b) {
-  if (b <= _0n2)
-    throw new Error("mod: expected positive modulus, got " + b);
-  const result = a % b;
-  return result >= _0n2 ? result : b + result;
-}
-function pow(num, power, modulo) {
-  if (modulo <= _1n2)
-    throw new Error("pow: expected modulus > 1, got " + modulo);
-  if (typeof power !== "bigint")
-    throw new TypeError("invalid exponent: expected bigint, got " + typeof power);
-  if (power < _0n2)
-    throw new Error("invalid exponent, negatives unsupported");
-  if (power === _0n2)
-    return _1n2;
-  if (power === _1n2)
-    return num;
-  let d = num % modulo;
-  if (d < _0n2)
-    d += modulo;
-  if (power < POW_WINDOWED_MIN) {
-    let p2 = _1n2;
-    while (power > _0n2) {
-      if (power & _1n2)
-        p2 = p2 * d % modulo;
-      d = d * d % modulo;
-      power >>= _1n2;
-    }
-    return p2;
-  }
-  const digits = [];
-  while (power > _0n2) {
-    digits.push(Number(power & _15n));
-    power >>= _4n;
-  }
-  const table = new Array(16);
-  table[0] = _1n2;
-  table[1] = d;
-  for (let i = 2; i < 16; i++)
-    table[i] = table[i - 1] * d % modulo;
-  let p = table[digits[digits.length - 1]];
-  for (let w = digits.length - 2; w >= 0; w--) {
-    p = p * p % modulo;
-    p = p * p % modulo;
-    p = p * p % modulo;
-    p = p * p % modulo;
-    const digit = digits[w];
-    if (digit !== 0)
-      p = p * table[digit] % modulo;
-  }
-  return p;
-}
-function pow2(x, power, modulo) {
-  if (modulo <= _1n2)
-    throw new Error("pow2: expected modulus > 1, got " + modulo);
-  if (power < _0n2)
-    throw new Error("pow2: expected non-negative exponent, got " + power);
-  let res = x;
-  while (power-- > _0n2) {
-    res *= res;
-    res %= modulo;
-  }
-  return res;
-}
-function invert(number, modulo) {
-  if (number === _0n2)
-    throw new Error("invert: expected non-zero number");
-  if (modulo <= _1n2)
-    throw new Error("invert: expected modulus > 1, got " + modulo);
-  let a = mod(number, modulo);
-  let b = modulo;
-  let x = _0n2, u = _1n2;
-  while (a !== _0n2) {
-    const q = b / a;
-    const r = b - a * q;
-    const m = x - u * q;
-    b = a, a = r, x = u, u = m;
-  }
-  const gcd = b;
-  if (gcd !== _1n2)
-    throw new Error("invert: does not exist");
-  return mod(x, modulo);
-}
-function assertIsSquare(Fp, root, n) {
-  const F2 = Fp;
-  if (!F2.eql(F2.sqr(root), n))
-    throw new Error("Cannot find square root");
-}
-function aoddModulus(order, fnName) {
-  if ((order & _1n2) === _0n2)
-    throw new Error(fnName + ": expected odd modulus, got " + order);
-}
-function sqrt3mod4(Fp, n) {
-  const F2 = Fp;
-  const p1div4 = (F2.ORDER + _1n2) / _4n;
-  const root = F2.pow(n, p1div4);
-  assertIsSquare(F2, root, n);
-  return root;
-}
-function sqrt5mod8(Fp, n) {
-  const F2 = Fp;
-  const p5div8 = (F2.ORDER - _5n) / _8n;
-  const n2 = F2.mul(n, _2n);
-  const v = F2.pow(n2, p5div8);
-  const nv = F2.mul(n, v);
-  const i = F2.mul(F2.mul(nv, _2n), v);
-  const root = F2.mul(nv, F2.sub(i, F2.ONE));
-  assertIsSquare(F2, root, n);
-  return root;
-}
-function sqrt9mod16(P) {
-  const Fp_ = Field(P);
-  const tn = tonelliShanks(P);
-  const c1 = tn(Fp_, Fp_.neg(Fp_.ONE));
-  const c2 = tn(Fp_, c1);
-  const c3 = tn(Fp_, Fp_.neg(c1));
-  const c4 = (P + _7n) / _16n;
-  return ((Fp, n) => {
-    const F2 = Fp;
-    let tv1 = F2.pow(n, c4);
-    let tv2 = F2.mul(tv1, c1);
-    const tv3 = F2.mul(tv1, c2);
-    const tv4 = F2.mul(tv1, c3);
-    const e1 = F2.eql(F2.sqr(tv2), n);
-    const e2 = F2.eql(F2.sqr(tv3), n);
-    tv1 = F2.cmov(tv1, tv2, e1);
-    tv2 = F2.cmov(tv4, tv3, e2);
-    const e3 = F2.eql(F2.sqr(tv2), n);
-    const root = F2.cmov(tv1, tv2, e3);
-    assertIsSquare(F2, root, n);
-    return root;
-  });
-}
-function tonelliShanks(P) {
-  if (P < _3n)
-    throw new Error("sqrt is not defined for small field");
-  aoddModulus(P, "tonelliShanks");
-  let Q2 = P - _1n2;
-  let S = 0;
-  while (Q2 % _2n === _0n2) {
-    Q2 /= _2n;
-    S++;
-  }
-  let Z = _2n;
-  const _Fp = Field(P);
-  while (FpLegendre(_Fp, Z) === 1) {
-    if (Z++ > 1e3)
-      throw new Error("Cannot find square root: probably non-prime P");
-  }
-  if (S === 1)
-    return sqrt3mod4;
-  let cc = _Fp.pow(Z, Q2);
-  const Q1div2 = (Q2 + _1n2) / _2n;
-  return function tonelliSlow(Fp, n) {
-    const F2 = Fp;
-    if (F2.is0(n))
-      return n;
-    if (FpLegendre(F2, n) !== 1)
-      throw new Error("Cannot find square root");
-    let M = S;
-    let c = F2.mul(F2.ONE, cc);
-    let t = F2.pow(n, Q2);
-    let R = F2.pow(n, Q1div2);
-    while (!F2.eql(t, F2.ONE)) {
-      if (F2.is0(t))
-        throw new Error("Cannot find square root: probably non-prime P");
-      let i = 1;
-      let t_tmp = F2.sqr(t);
-      while (!F2.eql(t_tmp, F2.ONE)) {
-        i++;
-        t_tmp = F2.sqr(t_tmp);
-        if (i === M)
-          throw new Error("Cannot find square root");
-      }
-      const exponent = _1n2 << BigInt(M - i - 1);
-      const b = F2.pow(c, exponent);
-      M = i;
-      c = F2.sqr(b);
-      t = F2.mul(t, c);
-      R = F2.mul(R, b);
-    }
-    return R;
-  };
-}
-function FpSqrt(P) {
-  aoddModulus(P, "Fp.sqrt");
-  if (P % _4n === _3n)
-    return sqrt3mod4;
-  if (P % _8n === _5n)
-    return sqrt5mod8;
-  if (P % _16n === _9n)
-    return sqrt9mod16(P);
-  return tonelliShanks(P);
-}
-var isNegativeLE = (num, modulo) => (mod(num, modulo) & _1n2) === _1n2;
-var FIELD_FIELDS = [
-  "create",
-  "isValid",
-  "is0",
-  "neg",
-  "inv",
-  "sqrt",
-  "sqr",
-  "eql",
-  "add",
-  "sub",
-  "mul",
-  "pow",
-  "div",
-  "addN",
-  "subN",
-  "mulN",
-  "sqrN"
-];
-function validateField(field) {
-  aobject2(field, "field");
-  if (typeof field.ORDER !== "bigint")
-    throw new TypeError('param "ORDER" is invalid: expected bigint, got ' + typeof field.ORDER);
-  asafenumber(field.BYTES, "BYTES");
-  asafenumber(field.BITS, "BITS");
-  for (const name of FIELD_FIELDS)
-    afunction(field[name], "field." + name);
-  if (field.BYTES < 1 || field.BITS < 1)
-    throw new Error("invalid field: expected BYTES/BITS > 0");
-  if (field.ORDER <= _1n2)
-    throw new Error("invalid field: expected ORDER > 1, got " + field.ORDER);
-  return field;
-}
-function FpInvertBatch(Fp, nums, passZero = false) {
-  validateField(Fp);
-  aarray(nums, "nums");
-  abool2(passZero, "passZero");
-  const F2 = Fp;
-  const inverted = new Array(nums.length).fill(passZero ? F2.ZERO : void 0);
-  const multipliedAcc = nums.reduce((acc, num, i) => {
-    if (F2.is0(num))
-      return acc;
-    inverted[i] = acc;
-    return F2.mul(acc, num);
-  }, F2.ONE);
-  const invertedAcc = F2.inv(multipliedAcc);
-  nums.reduceRight((acc, num, i) => {
-    if (F2.is0(num))
-      return acc;
-    inverted[i] = F2.mul(acc, inverted[i]);
-    return F2.mul(acc, num);
-  }, invertedAcc);
-  return inverted;
-}
-function FpLegendre(Fp, n) {
-  validateField(Fp);
-  const F2 = Fp;
-  aoddModulus(F2.ORDER, "FpLegendre");
-  const p1mod2 = (F2.ORDER - _1n2) / _2n;
-  const powered = F2.pow(n, p1mod2);
-  const yes = F2.eql(powered, F2.ONE);
-  const zero = F2.eql(powered, F2.ZERO);
-  const no = F2.eql(powered, F2.neg(F2.ONE));
-  if (!yes && !zero && !no)
-    throw new Error("invalid Legendre symbol result");
-  return yes ? 1 : zero ? 0 : -1;
-}
-function nLength(n, nBitLength) {
-  if (nBitLength !== void 0)
-    anumber2(nBitLength);
-  if (n <= _0n2)
-    throw new Error("invalid n length: expected positive n, got " + n);
-  if (nBitLength !== void 0 && nBitLength < 1)
-    throw new Error("invalid n length: expected positive bit length, got " + nBitLength);
-  const bits = bitLen(n);
-  if (nBitLength !== void 0 && nBitLength < bits)
-    throw new Error(`invalid n length: expected nBitLength (${nBitLength}) >= bitLen(n) (${bits})`);
-  const _nBitLength = nBitLength !== void 0 ? nBitLength : bits;
-  const nByteLength = Math.ceil(_nBitLength / 8);
-  return { nBitLength: _nBitLength, nByteLength };
-}
-var FIELD_SQRT = /* @__PURE__ */ new WeakMap();
-var _Field = class {
-  ORDER;
-  BITS;
-  BYTES;
-  isLE;
-  ZERO = _0n2;
-  ONE = _1n2;
-  _lengths;
-  _mod;
-  constructor(ORDER, opts = {}) {
-    if (ORDER <= _1n2)
-      throw new Error("invalid field: expected ORDER > 1, got " + ORDER);
-    let _nbitLength = void 0;
-    this.isLE = false;
-    validateObject(opts, {}, {
-      BITS: "number",
-      sqrt: "function",
-      isLE: "boolean",
-      allowedLengths: "object",
-      modFromBytes: "boolean"
-    });
-    const BITS = _getOwnOption(opts, "BITS");
-    const sqrt = _getOwnOption(opts, "sqrt");
-    const isLE2 = _getOwnOption(opts, "isLE");
-    const allowedLengths = _getOwnOption(opts, "allowedLengths");
-    const modFromBytes = _getOwnOption(opts, "modFromBytes");
-    if (typeof BITS === "number")
-      _nbitLength = BITS;
-    if (typeof sqrt === "function")
-      Object.defineProperty(this, "sqrt", { value: sqrt, enumerable: true });
-    if (typeof isLE2 === "boolean")
-      this.isLE = isLE2;
-    if (allowedLengths)
-      this._lengths = Object.freeze(allowedLengths.slice());
-    if (typeof modFromBytes === "boolean")
-      this._mod = modFromBytes;
-    const { nBitLength, nByteLength } = nLength(ORDER, _nbitLength);
-    if (nByteLength > 2048)
-      throw new Error("invalid field: expected ORDER of <= 2048 bytes");
-    this.ORDER = ORDER;
-    this.BITS = nBitLength;
-    this.BYTES = nByteLength;
-    Object.freeze(this);
-  }
-  create(num) {
-    return mod(num, this.ORDER);
-  }
-  isValid(num) {
-    if (typeof num !== "bigint")
-      throw new TypeError("invalid field element: expected bigint, got " + typeof num);
-    return _0n2 <= num && num < this.ORDER;
-  }
-  is0(num) {
-    return num === _0n2;
-  }
-  // is valid and invertible
-  isValidNot0(num) {
-    return !this.is0(num) && this.isValid(num);
-  }
-  isOdd(num) {
-    return (num & _1n2) === _1n2;
-  }
-  neg(num) {
-    return mod(-num, this.ORDER);
-  }
-  eql(lhs, rhs) {
-    return lhs === rhs;
-  }
-  sqr(num) {
-    return mod(num * num, this.ORDER);
-  }
-  add(lhs, rhs) {
-    return mod(lhs + rhs, this.ORDER);
-  }
-  sub(lhs, rhs) {
-    return mod(lhs - rhs, this.ORDER);
-  }
-  mul(lhs, rhs) {
-    return mod(lhs * rhs, this.ORDER);
-  }
-  pow(num, power) {
-    return pow(num, power, this.ORDER);
-  }
-  div(lhs, rhs) {
-    return mod(lhs * invert(rhs, this.ORDER), this.ORDER);
-  }
-  // Same as above, but doesn't normalize
-  sqrN(num) {
-    return num * num;
-  }
-  addN(lhs, rhs) {
-    return lhs + rhs;
-  }
-  subN(lhs, rhs) {
-    return lhs - rhs;
-  }
-  mulN(lhs, rhs) {
-    return lhs * rhs;
-  }
-  inv(num) {
-    return invert(num, this.ORDER);
-  }
-  sqrt(num) {
-    let sqrt = FIELD_SQRT.get(this);
-    if (!sqrt)
-      FIELD_SQRT.set(this, sqrt = FpSqrt(this.ORDER));
-    return sqrt(this, num);
-  }
-  toBytes(num) {
-    return this.isLE ? numberToBytesLE(num, this.BYTES) : numberToBytesBE(num, this.BYTES);
-  }
-  fromBytes(bytes, skipValidation = false) {
-    abytes2(bytes);
-    abool2(skipValidation, "skipValidation");
-    const { _lengths: allowedLengths, BYTES, isLE: isLE2, ORDER, _mod: modFromBytes } = this;
-    if (allowedLengths) {
-      if (bytes.length < 1 || !allowedLengths.includes(bytes.length) || bytes.length > BYTES) {
-        throw new Error("Field.fromBytes: expected " + allowedLengths + " bytes, got " + bytes.length);
-      }
-      const padded = new Uint8Array(BYTES);
-      padded.set(bytes, isLE2 ? 0 : padded.length - bytes.length);
-      bytes = padded;
-    }
-    if (bytes.length !== BYTES)
-      throw new Error("Field.fromBytes: expected " + BYTES + " bytes, got " + bytes.length);
-    let scalar = isLE2 ? bytesToNumberLE(bytes) : bytesToNumberBE(bytes);
-    if (modFromBytes)
-      scalar = mod(scalar, ORDER);
-    if (!skipValidation) {
-      if (!this.isValid(scalar))
-        throw new Error("invalid field element: outside of range 0..ORDER");
-    }
-    return scalar;
-  }
-  // TODO: we don't need it here, move out to separate fn
-  invertBatch(lst) {
-    return FpInvertBatch(this, lst, true);
-  }
-  // We can't move this out because Fp6, Fp12 implement it
-  // and it's unclear what to return in there.
-  cmov(a, b, condition) {
-    abool2(condition, "condition");
-    return condition ? b : a;
+// src/lib/blocks/api.ts
+var MfaRequiredError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "MfaRequiredError";
   }
 };
-function Field(ORDER, opts = {}) {
-  Object.freeze(_Field.prototype);
-  return new _Field(ORDER, opts);
-}
-
-// node_modules/@noble/curves/abstract/curve.js
-var _0n3 = /* @__PURE__ */ BigInt(0);
-var _1n3 = /* @__PURE__ */ BigInt(1);
-var _4n2 = /* @__PURE__ */ BigInt(4);
-var BLIND_BYTES = 16;
-var BLIND_BITS = 128;
-var FW_WINDOW = 5;
-var TABLE_BYTES_MAX = /* @__PURE__ */ (() => 2 ** 31)();
-function validatePointCons(Point) {
-  const pc = Point;
-  if (typeof pc !== "function")
-    throw new TypeError('"Point" expected constructor, got type=' + typeof Point);
-  afunction(pc.fromAffine, "Point.fromAffine");
-  afunction(pc.fromBytes, "Point.fromBytes");
-  afunction(pc.fromHex, "Point.fromHex");
-  aobject2(pc.BASE, "Point.BASE");
-  aobject2(pc.ZERO, "Point.ZERO");
-  validateField(pc.Fp);
-  validateField(pc.Fn);
-}
-function normalizeZ(c, points) {
-  validatePointCons(c);
-  validateMSMPoints(points, c);
-  const invertedZs = FpInvertBatch(c.Fp, points.map((p) => p.Z));
-  return points.map((p, i) => c.fromAffine(p.toAffine(invertedZs[i])));
-}
-function validateW(W, bits, min = 1) {
-  anumber2(W, "windowSize");
-  if (W < min || W > bits)
-    throw new RangeError("invalid window size, expected [" + min + ".." + bits + "], got W=" + W);
-}
-function validateTableBytes(numPoints, fpBytes) {
-  const bytes = numPoints * (4 * fpBytes + 128);
-  if (bytes > TABLE_BYTES_MAX)
-    throw new RangeError("invalid window size: table would need ~" + Math.ceil(bytes / 2 ** 20) + " MiB, max " + TABLE_BYTES_MAX / 2 ** 20 + " MiB");
-}
-function probeRandomBytes(randomBytes4, length) {
-  if (randomBytes4 === void 0)
-    return void 0;
-  afunction(randomBytes4, "randomBytes");
-  try {
-    const probe = randomBytes4(length);
-    if (!isBytes2(probe) || probe.length !== length)
-      return void 0;
-  } catch {
-    return void 0;
-  }
-  return randomBytes4;
-}
-function validateMSMPoints(points, c) {
-  aarray(points, "points");
-  points.forEach((p, i) => {
-    if (!(p instanceof c))
-      throw new Error("invalid point at index " + i);
-  });
-}
-function validateMSMScalars(scalars, field, maxScalar) {
-  if (!Array.isArray(scalars))
-    throw new Error("array of scalars expected");
-  scalars.forEach((s, i) => {
-    const ok = maxScalar === void 0 ? field.isValid(s) : isPosBig(s) && s < maxScalar;
-    if (!ok)
-      throw new Error("invalid scalar at index " + i);
-  });
-}
-var pointWindowSizes = /* @__PURE__ */ new WeakMap();
-function getWindowSize(P) {
-  return pointWindowSizes.get(P) || 1;
-}
-function oddMultiples(p, size) {
-  const dbl = p.double();
-  const t = [p];
-  for (let j = 1; j < size; j++)
-    t.push(t[j - 1].add(dbl));
-  return t;
-}
-function wnafDigits(n, W) {
-  const size = 2 ** W;
-  const half = size / 2;
-  const mask = BigInt(size - 1);
-  const d = [];
-  while (n > _0n3) {
-    let w = 0;
-    if (n & _1n3) {
-      w = Number(n & mask);
-      if (w >= half)
-        w -= size;
-      n -= BigInt(w);
-    }
-    d.push(w);
-    n >>= _1n3;
-  }
-  return d;
-}
-function signedWindowDigits(n, W, windows) {
-  const size = 2 ** W;
-  const half = size / 2;
-  const mask = BigInt(size - 1);
-  const shiftBy = BigInt(W);
-  const d = [];
-  for (let w = 0; w < windows; w++) {
-    let v = Number(n & mask);
-    n >>= shiftBy;
-    if (v > half) {
-      v -= size;
-      n += _1n3;
-    }
-    d.push(v);
-  }
-  if (n !== _0n3)
-    throw new Error("invalid wnaf");
-  return d;
-}
-function wnafWalk(zero, tables, digits) {
-  let max = 0;
-  for (const d of digits)
-    max = Math.max(max, d.length);
-  let acc = zero;
-  for (let bit = max - 1; bit >= 0; bit--) {
-    if (bit !== max - 1)
-      acc = acc.double();
-    for (let i = 0; i < digits.length; i++) {
-      const w = digits[i][bit];
-      if (w) {
-        const item = tables[i][Math.abs(w) - 1 >> 1];
-        acc = acc.add(w < 0 ? item.negate() : item);
-      }
-    }
-  }
-  return acc;
-}
-var ScalarMultiplier = class {
-  Point;
-  BASE;
-  ZERO;
-  randomBytes;
-  wnafPrecomputes = /* @__PURE__ */ new WeakMap();
-  baseCanBeBlinded;
-  bits;
-  // Parametrized with a given Point class (not individual point)
-  constructor(Point, randomBytes4) {
-    validatePointCons(Point);
-    this.randomBytes = probeRandomBytes(randomBytes4, BLIND_BYTES);
-    this.Point = Point;
-    this.BASE = Point.BASE;
-    this.ZERO = Point.ZERO;
-    this.bits = Point.Fn.BITS;
-  }
-  /**
-   * Creates a signed fixed-window wNAF precomputation table: for every window w, the
-   * multiples `[1..2^(W−1)]⋅2^(w⋅W)⋅P`, flattened. All doublings are baked into the table,
-   * so cached multiplication is additions-only. `windows = ceil(bits/W) + 1`: the extra
-   * window absorbs the final carry of signed-digit recoding.
-   * For a 256-bit curve and W=6, the table is 44⋅32 = 1408 points.
-   * @param point - Point instance
-   * @param W - window size
-   * @param bits - scalar bitlength the table must cover
-   */
-  buildWnafTable(point, W, bits) {
-    const windows = Math.ceil(bits / W) + 1;
-    const half = 2 ** (W - 1);
-    const comp = [];
-    let base = point;
-    for (let w = 0; w < windows; w++) {
-      let acc = base;
-      for (let i = 0; i < half; i++) {
-        comp.push(acc);
-        acc = acc.add(base);
-      }
-      base = comp[comp.length - 1].double();
-    }
-    return { W, bits, windows, comp };
-  }
-  /**
-   * Implements ec multiplication using precomputed signed fixed-window wNAF tables.
-   * Constant-time: fixed window count with one table addition per window — zero digits feed
-   * the fake accumulator — and no doublings; the lookup scans the whole window slice.
-   * Scalar bounds are validated by the public entry points ({@link ScalarMultiplier.mulCT},
-   * {@link ScalarMultiplier.mulCTBlinded}, {@link ScalarMultiplier.mulUnsafe});
-   * signedWindowDigits throws if `n` exceeds the table.
-   * @returns real and fake (for const-time) points
-   */
-  wnafCachedCT(precomputes, n) {
-    const { W, windows, comp } = precomputes;
-    const half = 2 ** (W - 1);
-    const digits = signedWindowDigits(n, W, windows);
-    let p = this.ZERO;
-    let f = this.BASE;
-    for (let w = 0; w < windows; w++) {
-      const digit = digits[w];
-      const start = w * half;
-      const idx = Math.abs(digit) - 1;
-      let sel = comp[start];
-      for (let i = 1; i < half; i++)
-        sel = i === idx ? comp[start + i] : sel;
-      const neg = sel.negate();
-      if (digit === 0)
-        f = f.add(comp[start]);
-      else
-        p = p.add(digit < 0 ? neg : sel);
-    }
-    return { p, f };
-  }
-  // Cache key is point identity plus (W, bits); at most two entries exist per point (public-width
-  // `Fn.BITS` and blinded `Fn.BITS + BLIND_BITS`). Callers must not reuse the same point with
-  // incompatible `transform(...)` layouts and expect a separate cache entry.
-  getWnafPrecomputes(W, point, bits, transform) {
-    let entries = this.wnafPrecomputes.get(point);
-    let comp = entries?.find((entry) => entry.W === W && entry.bits === bits);
-    if (!comp) {
-      comp = this.buildWnafTable(point, W, bits);
-      if (typeof transform === "function")
-        comp = { ...comp, comp: transform(comp.comp) };
-      if (!entries) {
-        entries = [];
-        this.wnafPrecomputes.set(point, entries);
-      }
-      entries.push(comp);
-    }
-    return comp;
-  }
-  assertPoint(point) {
-    if (!(point instanceof this.Point))
-      throw new TypeError('"point" expected Point instance, got type=' + typeof point);
-  }
-  // Shared prologue of the constant-time entry points. Rejects scalar 0: in key/signature-style
-  // callers a zero scalar means broken upstream plumbing, and concrete Points already reject it.
-  // Uses inRange instead of Fn.isValidNot0: validateField() only certifies the arithmetic subset.
-  validateMulInput(point, scalar) {
-    this.assertPoint(point);
-    if (!inRange(scalar, _1n3, this.Point.Fn.ORDER))
-      throw new Error("invalid scalar");
-  }
-  // Constant-time dispatch shared by mulCT / mulCTBlinded. Un-precomputed points (W===1, e.g.
-  // ECDH peer keys) skip building a throwaway cached table in favor of a small fixed-window
-  // multiply. `n` must be < 2^bits.
-  runCT(point, n, bits, transform) {
-    const W = getWindowSize(point);
-    if (W === 1)
-      return this.fixedWindowCT(point, n, bits);
-    return this.wnafCachedCT(this.getWnafPrecomputes(W, point, bits, transform), n);
-  }
-  mulCT(point, scalar, transform) {
-    this.validateMulInput(point, scalar);
-    return this.runCT(point, scalar, this.bits, transform);
-  }
-  mulCTBlinded(point, scalar, transform) {
-    this.validateMulInput(point, scalar);
-    if (this.randomBytes === void 0)
-      throw new Error("randomBytes is required for scalar blinding");
-    const bits = this.Point.Fn.BITS + BLIND_BITS;
-    const blind = this.randomBytes(BLIND_BYTES);
-    if (!isBytes2(blind) || blind.length !== BLIND_BYTES)
-      throw new Error("randomBytes returned invalid byte array");
-    blind[0] = blind[0] & 63 | 128;
-    const n = scalar + bytesToNumberBE(blind) * this.Point.Fn.ORDER;
-    return this.runCT(point, n, bits, transform);
-  }
-  /**
-   * Constant-time multiplication `n*point` for an un-precomputed point, via a small fixed window.
-   * A cached wNAF table only pays off when reused; a flat 2^FW_WINDOW table (`size-1` adds) is
-   * far cheaper to build for a single use. The point-operation sequence is independent of `n`:
-   * build the table, then per window exactly FW_WINDOW doublings, a data-oblivious scan over
-   * every table entry, and one addition (adds the identity when the window digit is 0 — never
-   * skipped).
-   *
-   * `n` must be `< 2^bits`. Assumes complete addition (adding the identity costs the same as any
-   * add), which holds for the Weierstrass/Edwards point types used here. The table is left in
-   * projective form (no normalizeZ): normalizing this small a table costs more than the
-   * mixed-add savings it would buy for a single multiply.
-   * @returns real point `p`; `f` duplicates it only to match {@link wnafCachedCT}'s return shape
-   * (this path needs no fake accumulator — its op-count is already scalar-independent).
-   */
-  fixedWindowCT(point, n, bits) {
-    const W = FW_WINDOW;
-    const size = 1 << W;
-    const mask = bitMask(W);
-    const table = new Array(size);
-    table[0] = this.ZERO;
-    for (let i = 1; i < size; i++)
-      table[i] = table[i - 1].add(point);
-    const windows = Math.ceil(bits / W);
-    let acc = this.ZERO;
-    for (let window2 = windows - 1; window2 >= 0; window2--) {
-      if (window2 !== windows - 1)
-        for (let d = 0; d < W; d++)
-          acc = acc.double();
-      const digit = Number(n >> BigInt(window2 * W) & mask);
-      let sel = table[0];
-      for (let i = 1; i < size; i++)
-        sel = i === digit ? table[i] : sel;
-      acc = acc.add(sel);
-    }
-    return { p: acc, f: acc };
-  }
-  shouldBlind(point, cofactor) {
-    if (this.randomBytes === void 0)
-      return false;
-    if (cofactor === _1n3)
-      return true;
-    if (point !== this.BASE)
-      return false;
-    if (this.baseCanBeBlinded === void 0)
-      this.baseCanBeBlinded = this.mulUnsafe(this.BASE, this.Point.Fn.ORDER).is0();
-    return this.baseCanBeBlinded;
-  }
-  mulSecret(point, scalar, cofactor, transform) {
-    return this.shouldBlind(point, cofactor) ? this.mulCTBlinded(point, scalar, transform) : this.mulCT(point, scalar, transform);
-  }
-  mulUnsafe(point, scalar, transform) {
-    this.assertPoint(point);
-    if (!isPosBig(scalar))
-      throw new Error("invalid scalar");
-    const W = getWindowSize(point);
-    if (W === 1 || scalar >= this.Point.Fn.ORDER)
-      return mulAddUnsafe(this.Point, [point], [scalar], true);
-    const precomputes = this.getWnafPrecomputes(W, point, this.bits, transform);
-    return this.wnafCachedCT(precomputes, scalar).p;
-  }
-  // Remembers the window size used for precomputed wNAF multiplication of the given point
-  // and drops any previously built tables. Usually only the base point is precomputed.
-  // W=1 resets the point to the un-precomputed (table-less) paths.
-  // W is additionally capped so tables stay under ~2 GiB ({@link TABLE_BYTES_MAX}).
-  setWindowSize(point, W) {
-    this.assertPoint(point);
-    validateW(W, this.bits);
-    const windows = Math.ceil((this.bits + BLIND_BITS) / W) + 1;
-    validateTableBytes(windows * 2 ** (W - 1), this.Point.Fp.BYTES);
-    pointWindowSizes.set(point, W);
-    this.wnafPrecomputes.delete(point);
-  }
-  // True when a window size is set: tables themselves are built lazily on first multiply.
-  hasWindowSize(point) {
-    return getWindowSize(point) !== 1;
-  }
-};
-function mulAddUnsafe(c, points, scalars, allowOversized = false) {
-  validatePointCons(c);
-  validateMSMPoints(points, c);
-  abool2(allowOversized, "allowOversized");
-  validateMSMScalars(scalars, c.Fn, allowOversized ? c.Fn.ORDER ** _4n2 : void 0);
-  if (points.length !== scalars.length)
-    throw new Error("arrays of points and scalars must have equal length");
-  const tables = points.map((p) => oddMultiples(p, 4));
-  const digits = scalars.map((n) => wnafDigits(n, 4));
-  return wnafWalk(c.ZERO, tables, digits);
-}
-function createField(order, field, isLE2) {
-  if (field) {
-    if (field.ORDER !== order)
-      throw new Error("Field.ORDER must match order: Fp == p, Fn == n");
-    validateField(field);
-    return field;
-  } else {
-    return Field(order, { isLE: isLE2 });
-  }
-}
-function createCurveFields(type, CURVE, curveOpts = {}, FpFnLE) {
-  if (type !== "weierstrass" && type !== "edwards")
-    throw new Error('expected curve type "weierstrass" or "edwards"');
-  if (FpFnLE === void 0)
-    FpFnLE = type === "edwards";
-  if (!CURVE || typeof CURVE !== "object")
-    throw new Error(`expected valid ${type} CURVE object`);
-  validateObject(curveOpts);
-  const _b = type === "weierstrass" ? "b" : "d";
-  const own = {};
-  for (const p of ["p", "n", "h", "Gx", "Gy", "a", _b]) {
-    const val = _getOwnOption(CURVE, p);
-    if (val !== void 0)
-      own[p] = val;
-  }
-  for (const p of ["p", "n", "h"]) {
-    const val = own[p];
-    if (!(isPosBig(val) && val !== _0n3))
-      throw new Error(`CURVE.${p} must be positive bigint`);
-  }
-  const Fp = createField(own.p, _getOwnOption(curveOpts, "Fp"), FpFnLE);
-  const Fn = createField(own.n, _getOwnOption(curveOpts, "Fn"), FpFnLE);
-  for (const p of ["Gx", "Gy", "a", _b]) {
-    if (!Fp.isValid(own[p]))
-      throw new Error(`CURVE.${p} must be valid field element of CURVE.Fp`);
-  }
-  CURVE = Object.freeze({ ...CURVE, ...own });
-  return { CURVE, Fp, Fn };
-}
-function createKeygen(randomSecretKey, getPublicKey) {
-  return function keygen(seed) {
-    const secretKey = randomSecretKey(seed);
-    return { secretKey, publicKey: getPublicKey(secretKey) };
-  };
-}
-
-// node_modules/@noble/curves/abstract/edwards.js
-var _0n4 = /* @__PURE__ */ BigInt(0);
-var _1n4 = /* @__PURE__ */ BigInt(1);
-var _2n2 = /* @__PURE__ */ BigInt(2);
-var _4n3 = /* @__PURE__ */ BigInt(4);
-var _8n2 = /* @__PURE__ */ BigInt(8);
-function isEdValidXY(Fp, CURVE, x, y) {
-  const x2 = Fp.sqr(x);
-  const y2 = Fp.sqr(y);
-  const left = Fp.add(Fp.mul(CURVE.a, x2), y2);
-  const right = Fp.add(Fp.ONE, Fp.mul(CURVE.d, Fp.mul(x2, y2)));
-  return Fp.eql(left, right);
-}
-function edwards(params, extraOpts = {}) {
-  validateObject(extraOpts, {}, { FpFnLE: "boolean" }, "extraOpts");
-  const opts = extraOpts;
-  const validated = createCurveFields("edwards", params, opts, _getOwnOption(opts, "FpFnLE"));
-  const { Fp, Fn } = validated;
-  let CURVE = validated.CURVE;
-  const { h: cofactor } = CURVE;
-  if (FpLegendre(Fp, CURVE.a) !== 1)
-    throw new Error("edwards: CURVE.a must be a square in Fp for complete addition formulas");
-  if (FpLegendre(Fp, CURVE.d) !== -1)
-    throw new Error("edwards: CURVE.d must be a non-square in Fp for complete addition formulas");
-  validateObject(opts, {}, { uvRatio: "function", randomBytes: "function" });
-  const randomBytes4 = _getOwnOption(opts, "randomBytes") ?? randomBytes2;
-  const uvRatioOpt = _getOwnOption(opts, "uvRatio");
-  const MASK = _2n2 << BigInt(Fp.BYTES * 8) - _1n4;
-  if (!Fp.isLE)
-    throw new RangeError("edwards: Fp must be little-endian");
-  if (Fp.ORDER >= MASK >> _1n4)
-    throw new RangeError("edwards: Fp needs a spare top bit for the sign of x, use wider Fp");
-  function isOdd(n) {
-    if (!Fp.isOdd)
-      throw new Error("Field does not have .isOdd()");
-    return Fp.isOdd(n);
-  }
-  const uvRatio2 = uvRatioOpt === void 0 ? (u, v) => {
+async function callFn(target, body, onWaking) {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return { isValid: true, value: Fp.sqrt(Fp.div(u, v)) };
-    } catch (e) {
-      return { isValid: false, value: _0n4 };
-    }
-  } : uvRatioOpt;
-  if (!isEdValidXY(Fp, CURVE, CURVE.Gx, CURVE.Gy))
-    throw new Error("bad curve params: generator point");
-  const mulA = Fp.eql(CURVE.a, Fp.neg(Fp.ONE)) ? (x) => Fp.neg(x) : Fp.eql(CURVE.a, Fp.ONE) ? (x) => x : (x) => Fp.mul(CURVE.a, x);
-  function acoord(title, n, banZero = false) {
-    const min = banZero ? _1n4 : _0n4;
-    aInRange("coordinate " + title, n, min, Fp.ORDER);
-    return n;
-  }
-  function aedpoint(other) {
-    if (!(other instanceof Point))
-      throw new Error("EdwardsPoint expected");
-  }
-  class Point {
-    static BASE = new Point(CURVE.Gx, CURVE.Gy, Fp.ONE, Fp.mul(CURVE.Gx, CURVE.Gy));
-    static ZERO = new Point(Fp.ZERO, Fp.ONE, Fp.ONE, Fp.ZERO);
-    static Fp = Fp;
-    static Fn = Fn;
-    X;
-    Y;
-    Z;
-    T;
-    constructor(X, Y, Z, T) {
-      this.X = acoord("x", X);
-      this.Y = acoord("y", Y);
-      this.Z = acoord("z", Z, true);
-      this.T = acoord("t", T);
-      Object.freeze(this);
-    }
-    static CURVE() {
-      return CURVE;
-    }
-    /**
-     * Create one extended Edwards point from affine coordinates.
-     * Does NOT validate that the point is on-curve or torsion-free.
-     * Use `.assertValidity()` on adversarial inputs.
-     */
-    static fromAffine(p) {
-      if (p instanceof Point)
-        throw new Error("extended point not allowed");
-      const { x, y } = p || {};
-      acoord("x", x);
-      acoord("y", y);
-      return new Point(x, y, Fp.ONE, Fp.mul(x, y));
-    }
-    // Uses algo from RFC8032 5.1.3.
-    static fromBytes(bytes, zip215 = false) {
-      const len = Fp.BYTES;
-      const { a, d } = CURVE;
-      bytes = copyBytes(abytes2(bytes, len, "point"));
-      abool2(zip215, "zip215");
-      const normed = copyBytes(bytes);
-      const lastByte = bytes[len - 1];
-      normed[len - 1] = lastByte & ~128;
-      const y = bytesToNumberLE(normed);
-      const max = zip215 ? MASK : Fp.ORDER;
-      aInRange("point.y", y, _0n4, max);
-      const y2 = Fp.sqr(y);
-      const u = Fp.sub(y2, Fp.ONE);
-      const v = Fp.sub(Fp.mulN(d, y2), a);
-      let { isValid, value: x } = uvRatio2(u, v);
-      if (!isValid)
-        throw new RangeError("bad point: invalid y coordinate");
-      const isXOdd = isOdd(x);
-      const isLastByteOdd = (lastByte & 128) !== 0;
-      if (!zip215 && Fp.is0(x) && isLastByteOdd)
-        throw new RangeError("bad point: x=0 and x_0=1");
-      if (isLastByteOdd !== isXOdd)
-        x = Fp.neg(x);
-      return Point.fromAffine({ x, y: zip215 ? Fp.create(y) : y });
-    }
-    static fromHex(hex, zip215 = false) {
-      return Point.fromBytes(hexToBytes2(hex), zip215);
-    }
-    get x() {
-      return this.toAffine().x;
-    }
-    get y() {
-      return this.toAffine().y;
-    }
-    precompute(windowSize = 6, isLazy = true) {
-      abool2(isLazy, "isLazy");
-      wnaf.setWindowSize(this, windowSize);
-      if (!isLazy)
-        this.multiply(_2n2);
-      return this;
-    }
-    // Useful in fromAffine() - not for fromBytes(), which always created valid points.
-    assertValidity() {
-      const p = this;
-      const { a, d } = CURVE;
-      if (p.is0())
-        throw new RangeError("bad point: ZERO");
-      const { X, Y, Z, T } = p;
-      const X2 = Fp.sqr(X);
-      const Y2 = Fp.sqr(Y);
-      const Z2 = Fp.sqr(Z);
-      const Z4 = Fp.sqr(Z2);
-      const aX2 = Fp.mul(X2, a);
-      const left = Fp.mul(Fp.add(aX2, Y2), Z2);
-      const right = Fp.add(Z4, Fp.mul(d, Fp.mul(X2, Y2)));
-      if (!Fp.eql(left, right))
-        throw new RangeError("bad point: equation left != right (1)");
-      const XY = Fp.mul(X, Y);
-      const ZT = Fp.mul(Z, T);
-      if (!Fp.eql(XY, ZT))
-        throw new RangeError("bad point: equation left != right (2)");
-    }
-    // Compare one point to another.
-    equals(other) {
-      aedpoint(other);
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const { X: X2, Y: Y2, Z: Z2 } = other;
-      const X1Z2 = Fp.mul(X1, Z2);
-      const X2Z1 = Fp.mul(X2, Z1);
-      const Y1Z2 = Fp.mul(Y1, Z2);
-      const Y2Z1 = Fp.mul(Y2, Z1);
-      return Fp.eql(X1Z2, X2Z1) && Fp.eql(Y1Z2, Y2Z1);
-    }
-    is0() {
-      return this.equals(Point.ZERO);
-    }
-    negate() {
-      return new Point(Fp.neg(this.X), this.Y, this.Z, Fp.neg(this.T));
-    }
-    // Fast algo for doubling Extended Point.
-    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#doubling-dbl-2008-hwcd
-    // Cost: 4M + 4S + 1*a + 6add + 1*2.
-    double() {
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const A = Fp.sqr(X1);
-      const B = Fp.sqr(Y1);
-      const C = Fp.mul(Fp.sqr(Z1), _2n2);
-      const D = mulA(A);
-      const x1y1 = Fp.addN(X1, Y1);
-      const E = Fp.sub(Fp.subN(Fp.sqr(x1y1), A), B);
-      const G = Fp.addN(D, B);
-      const F2 = Fp.subN(G, C);
-      const H = Fp.subN(D, B);
-      const X3 = Fp.mul(E, F2);
-      const Y3 = Fp.mul(G, H);
-      const T3 = Fp.mul(E, H);
-      const Z3 = Fp.mul(F2, G);
-      return new Point(X3, Y3, Z3, T3);
-    }
-    // Fast algo for adding 2 Extended Points.
-    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#addition-add-2008-hwcd
-    // Cost: 9M + 1*a + 1*d + 7add.
-    add(other) {
-      aedpoint(other);
-      const { d } = CURVE;
-      const { X: X1, Y: Y1, Z: Z1, T: T1 } = this;
-      const { X: X2, Y: Y2, Z: Z2, T: T2 } = other;
-      const A = Fp.mul(X1, X2);
-      const B = Fp.mul(Y1, Y2);
-      const C = Fp.mul(Fp.mulN(T1, d), T2);
-      const D = Fp.mul(Z1, Z2);
-      const E = Fp.sub(Fp.subN(Fp.mulN(Fp.addN(X1, Y1), Fp.addN(X2, Y2)), A), B);
-      const F2 = Fp.subN(D, C);
-      const G = Fp.addN(D, C);
-      const H = Fp.sub(B, mulA(A));
-      const X3 = Fp.mul(E, F2);
-      const Y3 = Fp.mul(G, H);
-      const T3 = Fp.mul(E, H);
-      const Z3 = Fp.mul(F2, G);
-      return new Point(X3, Y3, Z3, T3);
-    }
-    subtract(other) {
-      aedpoint(other);
-      return this.add(other.negate());
-    }
-    // Constant-time multiplication.
-    multiply(scalar) {
-      if (!Fn.isValidNot0(scalar))
-        throw new RangeError("invalid scalar: expected 1 <= sc < curve.n");
-      const { p, f } = wnaf.mulSecret(this, scalar, cofactor, normalize);
-      return normalize([p, f])[0];
-    }
-    // Non-constant-time multiplication. Uses double-and-add algorithm.
-    // It's faster, but should only be used when you don't care about
-    // an exposed private key e.g. sig verification.
-    // Keeps the same subgroup-scalar contract: 0 is allowed for public-scalar callers, but
-    // n and larger values are rejected instead of being reduced mod n to the identity point.
-    multiplyUnsafe(scalar) {
-      if (!Fn.isValid(scalar))
-        throw new RangeError("invalid scalar: expected 0 <= sc < curve.n");
-      if (scalar === _0n4)
-        return Point.ZERO;
-      if (this.is0() || scalar === _1n4)
-        return this;
-      return wnaf.mulUnsafe(this, scalar, normalize);
-    }
-    // Checks if point is of small order.
-    // If you add something to small order point, you will have "dirty"
-    // point with torsion component.
-    // Clears cofactor and checks if the result is 0.
-    isSmallOrder() {
-      return this.clearCofactor().is0();
-    }
-    // Multiplies point by curve order and checks if the result is 0.
-    // Returns `false` is the point is dirty.
-    isTorsionFree() {
-      return wnaf.mulUnsafe(this, CURVE.n).is0();
-    }
-    // Converts Extended point to default (x, y) coordinates.
-    // Can accept precomputed Z^-1 - for example, from invertBatch.
-    toAffine(invertedZ) {
-      const p = this;
-      let iz = invertedZ;
-      if (iz != null && typeof iz !== "bigint")
-        throw new TypeError('"invertedZ" expected bigint, got type=' + typeof iz);
-      const { X, Y, Z } = p;
-      const is0 = p.is0();
-      if (iz == null)
-        iz = is0 ? Fp.create(_8n2) : Fp.inv(Z);
-      const x = Fp.mul(X, iz);
-      const y = Fp.mul(Y, iz);
-      const zz = Fp.mul(Z, iz);
-      if (is0)
-        return { x: Fp.ZERO, y: Fp.ONE };
-      if (!Fp.eql(zz, Fp.ONE))
-        throw new Error("invZ was invalid");
-      return { x, y };
-    }
-    clearCofactor() {
-      if (cofactor === _1n4)
-        return this;
-      if (cofactor === _2n2)
-        return this.double();
-      if (cofactor === _4n3)
-        return this.double().double();
-      if (cofactor === _8n2)
-        return this.double().double().double();
-      return this.multiplyUnsafe(cofactor);
-    }
-    toBytes() {
-      const { x, y } = this.toAffine();
-      const bytes = Fp.toBytes(y);
-      bytes[bytes.length - 1] |= isOdd(x) ? 128 : 0;
-      return bytes;
-    }
-    toHex() {
-      return bytesToHex2(this.toBytes());
-    }
-    toString() {
-      return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
-    }
-  }
-  const normalize = (points) => normalizeZ(Point, points);
-  const wnaf = new ScalarMultiplier(Point, randomBytes4);
-  if (wnaf.bits >= 6)
-    Point.BASE.precompute(6);
-  Object.freeze(Point.prototype);
-  Object.freeze(Point);
-  return Point;
-}
-
-// node_modules/@noble/curves/abstract/montgomery.js
-var _0n5 = /* @__PURE__ */ BigInt(0);
-var _1n5 = /* @__PURE__ */ BigInt(1);
-var _2n3 = /* @__PURE__ */ BigInt(2);
-function cmask(P, swap) {
-  return P + swap - (swap >> _1n5 << _1n5);
-}
-function cswap(P) {
-  const offset = BigInt(6) * P;
-  return (mask, x_2, x_3) => {
-    const sum = x_2 + x_3;
-    const d = offset + x_3 - x_2;
-    const a = (d * mask + x_2) % P;
-    return { x_2: a, x_3: sum - a };
-  };
-}
-function validateOpts(curve) {
-  validateObject(curve, {
-    P: "bigint",
-    type: "string",
-    adjustScalarBytes: "function",
-    powPminus2: "function"
-  }, {
-    randomBytes: "function",
-    scalarMultBase: "function"
-  });
-  const c = curve;
-  return Object.freeze({
-    ...c,
-    P: c.P,
-    type: c.type,
-    adjustScalarBytes: c.adjustScalarBytes,
-    powPminus2: c.powPminus2,
-    randomBytes: _getOwnOption(c, "randomBytes"),
-    scalarMultBase: _getOwnOption(c, "scalarMultBase")
-  });
-}
-function montgomery(curveDef) {
-  const CURVE = validateOpts(curveDef);
-  const { P, type, adjustScalarBytes: adjustScalarBytes2, powPminus2, randomBytes: rand } = CURVE;
-  const mulBaseHook = CURVE.scalarMultBase;
-  const is25519 = type === "x25519";
-  if (!is25519 && type !== "x448")
-    throw new Error("invalid type");
-  const randomBytes_ = rand === void 0 ? randomBytes2 : rand;
-  const montgomeryBits = is25519 ? 255 : 448;
-  const swap = cswap(P);
-  const fieldLen = is25519 ? 32 : 56;
-  const Gu = is25519 ? BigInt(9) : BigInt(5);
-  const a24 = is25519 ? BigInt(121665) : BigInt(39081);
-  const minScalar = is25519 ? _2n3 ** BigInt(254) : _2n3 ** BigInt(447);
-  const maxAdded = is25519 ? BigInt(8) * (_2n3 ** BigInt(251) - _1n5) : BigInt(4) * (_2n3 ** BigInt(445) - _1n5);
-  const maxScalar = minScalar + maxAdded + _1n5;
-  const modP = (n) => mod(n, P);
-  const GuBytes = encodeU(Gu);
-  function encodeU(u) {
-    return numberToBytesLE(modP(u), fieldLen);
-  }
-  function decodeU(u) {
-    const _u = copyBytes(abytes2(u, fieldLen, "uCoordinate"));
-    if (is25519)
-      _u[31] &= 127;
-    return modP(bytesToNumberLE(_u));
-  }
-  function decodeScalar(scalar) {
-    return bytesToNumberLE(adjustScalarBytes2(copyBytes(abytes2(scalar, fieldLen, "scalar"))));
-  }
-  const lowOrderU = new Set(is25519 ? [
-    _0n5,
-    _1n5,
-    P - _1n5,
-    BigInt("325606250916557431795983626356110631294008115727848805560023387167927233504"),
-    BigInt("39382357235489614581723060781553021112529911719440698176882885853963445705823")
-  ] : [_0n5, _1n5, P - _1n5]);
-  function scalarMult(scalar, u) {
-    const pointU = decodeU(u);
-    if (lowOrderU.has(pointU))
-      throw new Error("invalid private or public key received");
-    const pu = montgomeryLadder(pointU, decodeScalar(scalar));
-    if (pu === _0n5)
-      throw new Error("invalid private or public key received");
-    return encodeU(pu);
-  }
-  function scalarMultBase(scalar) {
-    if (mulBaseHook === void 0)
-      return scalarMult(scalar, GuBytes);
-    const k = decodeScalar(scalar);
-    aInRange("scalar", k, minScalar, maxScalar);
-    const pu = modP(mulBaseHook(k));
-    if (pu === _0n5)
-      throw new Error("invalid private or public key received");
-    return encodeU(pu);
-  }
-  const getPublicKey = scalarMultBase;
-  const getSharedSecret = scalarMult;
-  function montgomeryLadder(u, scalar) {
-    aInRange("u", u, _0n5, P);
-    aInRange("scalar", scalar, minScalar, maxScalar);
-    const k = scalar;
-    const x_1 = P + u;
-    let x_2 = _1n5;
-    let z_2 = _0n5;
-    let x_3 = u;
-    let z_3 = _1n5;
-    const kx = k ^ k >> _1n5;
-    for (let t = BigInt(montgomeryBits - 1); t >= _0n5; t--) {
-      const mask2 = cmask(P, kx >> t);
-      ({ x_2, x_3 } = swap(mask2, x_2, x_3));
-      ({ x_2: z_2, x_3: z_3 } = swap(mask2, z_2, z_3));
-      const A = x_2 + z_2;
-      const AA = modP(A * A);
-      const B = x_2 - z_2;
-      const BB = modP(B * B);
-      const E = AA - BB;
-      const C = x_3 + z_3;
-      const D = x_3 - z_3;
-      const DA = modP(D * A);
-      const CB = modP(C * B);
-      const dacb = DA + CB;
-      const da_cb = DA - CB;
-      x_3 = modP(dacb * dacb);
-      z_3 = modP(x_1 * modP(da_cb * da_cb));
-      x_2 = modP(AA * BB);
-      z_2 = modP(E * (AA + modP(a24 * E)));
-    }
-    const mask = cmask(P, k);
-    ({ x_2, x_3 } = swap(mask, x_2, x_3));
-    ({ x_2: z_2, x_3: z_3 } = swap(mask, z_2, z_3));
-    const z2 = powPminus2(z_2);
-    return modP(x_2 * z2);
-  }
-  const lengths = {
-    secretKey: fieldLen,
-    publicKey: fieldLen,
-    seed: fieldLen
-  };
-  const randomSecretKey = (seed) => {
-    seed = seed === void 0 ? randomBytes_(fieldLen) : seed;
-    abytes2(seed, lengths.seed, "seed");
-    return seed;
-  };
-  const utils = { randomSecretKey };
-  Object.freeze(lengths);
-  Object.freeze(utils);
-  return Object.freeze({
-    keygen: createKeygen(randomSecretKey, getPublicKey),
-    getSharedSecret,
-    getPublicKey,
-    scalarMult,
-    scalarMultBase,
-    utils,
-    GuBytes: GuBytes.slice(),
-    lengths
-  });
-}
-
-// node_modules/@noble/curves/ed25519.js
-var _0n6 = /* @__PURE__ */ BigInt(0);
-var _1n6 = /* @__PURE__ */ BigInt(1);
-var _2n4 = /* @__PURE__ */ BigInt(2);
-var _3n2 = /* @__PURE__ */ BigInt(3);
-var _5n2 = /* @__PURE__ */ BigInt(5);
-var _8n3 = /* @__PURE__ */ BigInt(8);
-var ed25519_CURVE_p = /* @__PURE__ */ BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
-var ed25519_CURVE = /* @__PURE__ */ (() => ({
-  p: ed25519_CURVE_p,
-  n: BigInt("0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"),
-  h: _8n3,
-  a: BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec"),
-  d: BigInt("0x52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"),
-  Gx: BigInt("0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"),
-  Gy: BigInt("0x6666666666666666666666666666666666666666666666666666666666666658")
-}))();
-function ed25519_pow_2_252_3(x) {
-  const _10n = BigInt(10), _20n = BigInt(20), _40n = BigInt(40), _80n = BigInt(80);
-  const P = ed25519_CURVE_p;
-  const x2 = x * x % P;
-  const b2 = x2 * x % P;
-  const b4 = pow2(b2, _2n4, P) * b2 % P;
-  const b5 = pow2(b4, _1n6, P) * x % P;
-  const b10 = pow2(b5, _5n2, P) * b5 % P;
-  const b20 = pow2(b10, _10n, P) * b10 % P;
-  const b40 = pow2(b20, _20n, P) * b20 % P;
-  const b80 = pow2(b40, _40n, P) * b40 % P;
-  const b160 = pow2(b80, _80n, P) * b80 % P;
-  const b240 = pow2(b160, _80n, P) * b80 % P;
-  const b250 = pow2(b240, _10n, P) * b10 % P;
-  const pow_p_5_8 = pow2(b250, _2n4, P) * x % P;
-  return { pow_p_5_8, b2 };
-}
-function adjustScalarBytes(bytes) {
-  bytes[0] &= 248;
-  bytes[31] &= 127;
-  bytes[31] |= 64;
-  return bytes;
-}
-var ED25519_SQRT_M1 = /* @__PURE__ */ BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
-function uvRatio(u, v) {
-  const P = ed25519_CURVE_p;
-  const v3 = mod(v * v * v, P);
-  const v7 = mod(v3 * v3 * v, P);
-  const pow3 = ed25519_pow_2_252_3(u * v7).pow_p_5_8;
-  let x = mod(u * v3 * pow3, P);
-  const vx2 = mod(v * x * x, P);
-  const root1 = x;
-  const root2 = mod(x * ED25519_SQRT_M1, P);
-  const useRoot1 = vx2 === u;
-  const useRoot2 = vx2 === mod(-u, P);
-  const noRoot = vx2 === mod(-u * ED25519_SQRT_M1, P);
-  if (useRoot1)
-    x = root1;
-  if (useRoot2 || noRoot)
-    x = root2;
-  if (isNegativeLE(x, P))
-    x = mod(-x, P);
-  return { isValid: useRoot1 || useRoot2, value: x };
-}
-var ed25519_Point = /* @__PURE__ */ edwards(ed25519_CURVE, { uvRatio });
-var x25519 = /* @__PURE__ */ (() => {
-  const P = ed25519_CURVE_p;
-  const powPminus2 = (x) => {
-    const { pow_p_5_8, b2 } = ed25519_pow_2_252_3(x);
-    return mod(pow2(pow_p_5_8, _3n2, P) * b2, P);
-  };
-  return montgomery({
-    P,
-    type: "x25519",
-    powPminus2,
-    adjustScalarBytes,
-    // ~3x faster fixed-base: [k]B on the birationally-equivalent Edwards curve using cached
-    // base tables, mapped back via u = (1+y)/(1-y) = (Z+Y)/(Z-Y) with one Fermat inversion.
-    // Same construction as libsodium's crypto_scalarmult_curve25519_base.
-    scalarMultBase: (k) => {
-      const kn = mod(k, ed25519_Point.Fn.ORDER);
-      if (kn === _0n6)
-        return _0n6;
-      const p = ed25519_Point.BASE.multiply(kn);
-      return mod((p.Z + p.Y) * powPminus2(mod(p.Z - p.Y, P)), P);
-    }
-  });
-})();
-
-// node_modules/@noble/hashes/sha3.js
-var SHA3_IOTA = /* @__PURE__ */ (() => {
-  const t = new Int32Array(48);
-  for (let round = 0, R = 1; round < 24; round++) {
-    for (let j = 0; j < 7; j++) {
-      R = (R << 1 ^ (R >> 7) * 113) & 255;
-      if (R & 2) {
-        if (j === 0)
-          t[round] ^= 1;
-        else
-          t[round + 24] ^= 1 << (1 << j - 1) - 1;
-      }
-    }
-  }
-  return t;
-})();
-var rotl = (x, s) => x << s | x >>> 32 - s;
-function _keccakP1600BI(s, t, rounds = 24) {
-  let v;
-  let c0, c1, c2, c3, c4;
-  let c5, c6, c7, c8, c9;
-  let d0, d1, d2, d3, d4;
-  let d5, d6, d7, d8, d9;
-  let e0, e1, e2, e3, e4;
-  c0 = s[0] ^ s[10] ^ s[20] ^ s[30] ^ s[40];
-  c1 = s[1] ^ s[11] ^ s[21] ^ s[31] ^ s[41];
-  c2 = s[2] ^ s[12] ^ s[22] ^ s[32] ^ s[42];
-  c3 = s[3] ^ s[13] ^ s[23] ^ s[33] ^ s[43];
-  c4 = s[4] ^ s[14] ^ s[24] ^ s[34] ^ s[44];
-  c5 = s[5] ^ s[15] ^ s[25] ^ s[35] ^ s[45];
-  c6 = s[6] ^ s[16] ^ s[26] ^ s[36] ^ s[46];
-  c7 = s[7] ^ s[17] ^ s[27] ^ s[37] ^ s[47];
-  c8 = s[8] ^ s[18] ^ s[28] ^ s[38] ^ s[48];
-  c9 = s[9] ^ s[19] ^ s[29] ^ s[39] ^ s[49];
-  const start = 24 - rounds;
-  for (let round = start & ~1; round < 24; round++) {
-    if (round < start)
-      t.set(s);
-    else {
-      const a = s, b = t;
-      d0 = rotl(c3, 1) ^ c8;
-      d1 = c2 ^ c9;
-      d2 = rotl(c5, 1) ^ c0;
-      d3 = c4 ^ c1;
-      d4 = rotl(c7, 1) ^ c2;
-      d5 = c6 ^ c3;
-      d6 = rotl(c9, 1) ^ c4;
-      d7 = c8 ^ c5;
-      d8 = rotl(c1, 1) ^ c6;
-      d9 = c0 ^ c7;
-      e0 = a[0] ^ d0;
-      e1 = rotl(a[12] ^ d2, 22);
-      e2 = rotl(a[25] ^ d5, 22);
-      e3 = rotl(a[37] ^ d7, 11);
-      e4 = rotl(a[48] ^ d8, 7);
-      v = e0 ^ e1 & e2 ^ SHA3_IOTA[round];
-      b[0] = v;
-      c0 = v;
-      v = e1 ^ ~e2 & e3;
-      b[2] = v;
-      c2 = v;
-      v = ~e2 ^ (e3 | e4);
-      b[4] = v;
-      c4 = v;
-      v = e3 ^ e4 & e0;
-      b[6] = v;
-      c6 = v;
-      v = e4 ^ (e0 | e1);
-      b[8] = v;
-      c8 = v;
-      e0 = rotl(a[6] ^ d6, 14);
-      e1 = rotl(a[18] ^ d8, 10);
-      e2 = rotl(a[21] ^ d1, 2);
-      e3 = rotl(a[33] ^ d3, 23);
-      e4 = rotl(a[45] ^ d5, 31);
-      v = e0 ^ e1 & e2;
-      b[10] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[12] = v;
-      c2 ^= v;
-      v = e2 ^ (~e3 | e4);
-      b[14] = v;
-      c4 ^= v;
-      v = e3 ^ e4 & e0;
-      b[16] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[18] = v;
-      c8 ^= v;
-      e0 = rotl(a[3] ^ d3, 1);
-      e1 = rotl(a[14] ^ d4, 3);
-      e2 = rotl(a[27] ^ d7, 13);
-      e3 = rotl(a[38] ^ d8, 4);
-      e4 = rotl(a[40] ^ d0, 9);
-      v = e0 ^ e1 & e2;
-      b[20] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[22] = v;
-      c2 ^= v;
-      v = e2 ^ e3 & e4;
-      b[24] = v;
-      c4 ^= v;
-      v = e3 ^ (e4 | ~e0);
-      b[26] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[28] = v;
-      c8 ^= v;
-      e0 = rotl(a[9] ^ d9, 14);
-      e1 = rotl(a[10] ^ d0, 18);
-      e2 = rotl(a[22] ^ d2, 5);
-      e3 = rotl(a[35] ^ d5, 8);
-      e4 = rotl(a[46] ^ d6, 28);
-      v = e0 ^ (e1 | e2);
-      b[30] = v;
-      c0 ^= v;
-      v = e1 ^ e2 & ~e3;
-      b[32] = v;
-      c2 ^= v;
-      v = e2 ^ e3 & e4;
-      b[34] = v;
-      c4 ^= v;
-      v = e3 ^ (e4 | e0);
-      b[36] = v;
-      c6 ^= v;
-      v = e4 ^ e0 & e1;
-      b[38] = v;
-      c8 ^= v;
-      e0 = rotl(a[4] ^ d4, 31);
-      e1 = rotl(a[17] ^ d7, 28);
-      e2 = rotl(a[29] ^ d9, 20);
-      e3 = rotl(a[31] ^ d1, 21);
-      e4 = rotl(a[42] ^ d2, 1);
-      v = e0 ^ e1 & e2;
-      b[40] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | ~e3);
-      b[42] = v;
-      c2 ^= v;
-      v = e2 ^ (e3 | e4);
-      b[44] = v;
-      c4 ^= v;
-      v = e3 ^ e4 & e0;
-      b[46] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[48] = v;
-      c8 ^= v;
-      e0 = a[1] ^ d1;
-      e1 = rotl(a[13] ^ d3, 22);
-      e2 = rotl(a[24] ^ d4, 21);
-      e3 = rotl(a[36] ^ d6, 10);
-      e4 = rotl(a[49] ^ d9, 7);
-      v = e0 ^ e1 & e2 ^ SHA3_IOTA[round + 24];
-      b[1] = v;
-      c1 = v;
-      v = e1 ^ ~e2 & e3;
-      b[3] = v;
-      c3 = v;
-      v = ~e2 ^ (e3 | e4);
-      b[5] = v;
-      c5 = v;
-      v = e3 ^ e4 & e0;
-      b[7] = v;
-      c7 = v;
-      v = e4 ^ (e0 | e1);
-      b[9] = v;
-      c9 = v;
-      e0 = rotl(a[7] ^ d7, 14);
-      e1 = rotl(a[19] ^ d9, 10);
-      e2 = rotl(a[20] ^ d0, 1);
-      e3 = rotl(a[32] ^ d2, 22);
-      e4 = rotl(a[44] ^ d4, 30);
-      v = e0 ^ e1 & e2;
-      b[11] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[13] = v;
-      c3 ^= v;
-      v = e2 ^ (~e3 | e4);
-      b[15] = v;
-      c5 ^= v;
-      v = e3 ^ e4 & e0;
-      b[17] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[19] = v;
-      c9 ^= v;
-      e0 = a[2] ^ d2;
-      e1 = rotl(a[15] ^ d5, 3);
-      e2 = rotl(a[26] ^ d6, 12);
-      e3 = rotl(a[39] ^ d9, 4);
-      e4 = rotl(a[41] ^ d1, 9);
-      v = e0 ^ e1 & e2;
-      b[21] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[23] = v;
-      c3 ^= v;
-      v = e2 ^ e3 & e4;
-      b[25] = v;
-      c5 ^= v;
-      v = e3 ^ (e4 | ~e0);
-      b[27] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[29] = v;
-      c9 ^= v;
-      e0 = rotl(a[8] ^ d8, 13);
-      e1 = rotl(a[11] ^ d1, 18);
-      e2 = rotl(a[23] ^ d3, 5);
-      e3 = rotl(a[34] ^ d4, 7);
-      e4 = rotl(a[47] ^ d7, 28);
-      v = e0 ^ (e1 | e2);
-      b[31] = v;
-      c1 ^= v;
-      v = e1 ^ e2 & ~e3;
-      b[33] = v;
-      c3 ^= v;
-      v = e2 ^ e3 & e4;
-      b[35] = v;
-      c5 ^= v;
-      v = e3 ^ (e4 | e0);
-      b[37] = v;
-      c7 ^= v;
-      v = e4 ^ e0 & e1;
-      b[39] = v;
-      c9 ^= v;
-      e0 = rotl(a[5] ^ d5, 31);
-      e1 = rotl(a[16] ^ d6, 27);
-      e2 = rotl(a[28] ^ d8, 19);
-      e3 = rotl(a[30] ^ d0, 20);
-      e4 = rotl(a[43] ^ d3, 1);
-      v = e0 ^ e1 & e2;
-      b[41] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | ~e3);
-      b[43] = v;
-      c3 ^= v;
-      v = e2 ^ (e3 | e4);
-      b[45] = v;
-      c5 ^= v;
-      v = e3 ^ e4 & e0;
-      b[47] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[49] = v;
-      c9 ^= v;
-    }
-    round++;
-    {
-      const a = t, b = s;
-      d0 = rotl(c3, 1) ^ c8;
-      d1 = c2 ^ c9;
-      d2 = rotl(c5, 1) ^ c0;
-      d3 = c4 ^ c1;
-      d4 = rotl(c7, 1) ^ c2;
-      d5 = c6 ^ c3;
-      d6 = rotl(c9, 1) ^ c4;
-      d7 = c8 ^ c5;
-      d8 = rotl(c1, 1) ^ c6;
-      d9 = c0 ^ c7;
-      e0 = a[0] ^ d0;
-      e1 = rotl(a[12] ^ d2, 22);
-      e2 = rotl(a[25] ^ d5, 22);
-      e3 = rotl(a[37] ^ d7, 11);
-      e4 = rotl(a[48] ^ d8, 7);
-      v = e0 ^ e1 & e2 ^ SHA3_IOTA[round];
-      b[0] = v;
-      c0 = v;
-      v = e1 ^ ~e2 & e3;
-      b[2] = v;
-      c2 = v;
-      v = ~e2 ^ (e3 | e4);
-      b[4] = v;
-      c4 = v;
-      v = e3 ^ e4 & e0;
-      b[6] = v;
-      c6 = v;
-      v = e4 ^ (e0 | e1);
-      b[8] = v;
-      c8 = v;
-      e0 = rotl(a[6] ^ d6, 14);
-      e1 = rotl(a[18] ^ d8, 10);
-      e2 = rotl(a[21] ^ d1, 2);
-      e3 = rotl(a[33] ^ d3, 23);
-      e4 = rotl(a[45] ^ d5, 31);
-      v = e0 ^ e1 & e2;
-      b[10] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[12] = v;
-      c2 ^= v;
-      v = e2 ^ (~e3 | e4);
-      b[14] = v;
-      c4 ^= v;
-      v = e3 ^ e4 & e0;
-      b[16] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[18] = v;
-      c8 ^= v;
-      e0 = rotl(a[3] ^ d3, 1);
-      e1 = rotl(a[14] ^ d4, 3);
-      e2 = rotl(a[27] ^ d7, 13);
-      e3 = rotl(a[38] ^ d8, 4);
-      e4 = rotl(a[40] ^ d0, 9);
-      v = e0 ^ e1 & e2;
-      b[20] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[22] = v;
-      c2 ^= v;
-      v = e2 ^ e3 & e4;
-      b[24] = v;
-      c4 ^= v;
-      v = e3 ^ (e4 | ~e0);
-      b[26] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[28] = v;
-      c8 ^= v;
-      e0 = rotl(a[9] ^ d9, 14);
-      e1 = rotl(a[10] ^ d0, 18);
-      e2 = rotl(a[22] ^ d2, 5);
-      e3 = rotl(a[35] ^ d5, 8);
-      e4 = rotl(a[46] ^ d6, 28);
-      v = e0 ^ (e1 | e2);
-      b[30] = v;
-      c0 ^= v;
-      v = e1 ^ e2 & ~e3;
-      b[32] = v;
-      c2 ^= v;
-      v = e2 ^ e3 & e4;
-      b[34] = v;
-      c4 ^= v;
-      v = e3 ^ (e4 | e0);
-      b[36] = v;
-      c6 ^= v;
-      v = e4 ^ e0 & e1;
-      b[38] = v;
-      c8 ^= v;
-      e0 = rotl(a[4] ^ d4, 31);
-      e1 = rotl(a[17] ^ d7, 28);
-      e2 = rotl(a[29] ^ d9, 20);
-      e3 = rotl(a[31] ^ d1, 21);
-      e4 = rotl(a[42] ^ d2, 1);
-      v = e0 ^ e1 & e2;
-      b[40] = v;
-      c0 ^= v;
-      v = e1 ^ (e2 | ~e3);
-      b[42] = v;
-      c2 ^= v;
-      v = e2 ^ (e3 | e4);
-      b[44] = v;
-      c4 ^= v;
-      v = e3 ^ e4 & e0;
-      b[46] = v;
-      c6 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[48] = v;
-      c8 ^= v;
-      e0 = a[1] ^ d1;
-      e1 = rotl(a[13] ^ d3, 22);
-      e2 = rotl(a[24] ^ d4, 21);
-      e3 = rotl(a[36] ^ d6, 10);
-      e4 = rotl(a[49] ^ d9, 7);
-      v = e0 ^ e1 & e2 ^ SHA3_IOTA[round + 24];
-      b[1] = v;
-      c1 = v;
-      v = e1 ^ ~e2 & e3;
-      b[3] = v;
-      c3 = v;
-      v = ~e2 ^ (e3 | e4);
-      b[5] = v;
-      c5 = v;
-      v = e3 ^ e4 & e0;
-      b[7] = v;
-      c7 = v;
-      v = e4 ^ (e0 | e1);
-      b[9] = v;
-      c9 = v;
-      e0 = rotl(a[7] ^ d7, 14);
-      e1 = rotl(a[19] ^ d9, 10);
-      e2 = rotl(a[20] ^ d0, 1);
-      e3 = rotl(a[32] ^ d2, 22);
-      e4 = rotl(a[44] ^ d4, 30);
-      v = e0 ^ e1 & e2;
-      b[11] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[13] = v;
-      c3 ^= v;
-      v = e2 ^ (~e3 | e4);
-      b[15] = v;
-      c5 ^= v;
-      v = e3 ^ e4 & e0;
-      b[17] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[19] = v;
-      c9 ^= v;
-      e0 = a[2] ^ d2;
-      e1 = rotl(a[15] ^ d5, 3);
-      e2 = rotl(a[26] ^ d6, 12);
-      e3 = rotl(a[39] ^ d9, 4);
-      e4 = rotl(a[41] ^ d1, 9);
-      v = e0 ^ e1 & e2;
-      b[21] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | e3);
-      b[23] = v;
-      c3 ^= v;
-      v = e2 ^ e3 & e4;
-      b[25] = v;
-      c5 ^= v;
-      v = e3 ^ (e4 | ~e0);
-      b[27] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[29] = v;
-      c9 ^= v;
-      e0 = rotl(a[8] ^ d8, 13);
-      e1 = rotl(a[11] ^ d1, 18);
-      e2 = rotl(a[23] ^ d3, 5);
-      e3 = rotl(a[34] ^ d4, 7);
-      e4 = rotl(a[47] ^ d7, 28);
-      v = e0 ^ (e1 | e2);
-      b[31] = v;
-      c1 ^= v;
-      v = e1 ^ e2 & ~e3;
-      b[33] = v;
-      c3 ^= v;
-      v = e2 ^ e3 & e4;
-      b[35] = v;
-      c5 ^= v;
-      v = e3 ^ (e4 | e0);
-      b[37] = v;
-      c7 ^= v;
-      v = e4 ^ e0 & e1;
-      b[39] = v;
-      c9 ^= v;
-      e0 = rotl(a[5] ^ d5, 31);
-      e1 = rotl(a[16] ^ d6, 27);
-      e2 = rotl(a[28] ^ d8, 19);
-      e3 = rotl(a[30] ^ d0, 20);
-      e4 = rotl(a[43] ^ d3, 1);
-      v = e0 ^ e1 & e2;
-      b[41] = v;
-      c1 ^= v;
-      v = e1 ^ (e2 | ~e3);
-      b[43] = v;
-      c3 ^= v;
-      v = e2 ^ (e3 | e4);
-      b[45] = v;
-      c5 ^= v;
-      v = e3 ^ e4 & e0;
-      b[47] = v;
-      c7 ^= v;
-      v = e4 ^ (e0 | e1);
-      b[49] = v;
-      c9 ^= v;
-    }
-  }
-}
-function unshuffle32(x) {
-  let t = (x ^ x >>> 1) & 572662306;
-  x ^= t ^ t << 1;
-  t = (x ^ x >>> 2) & 202116108;
-  x ^= t ^ t << 2;
-  t = (x ^ x >>> 4) & 15728880;
-  x ^= t ^ t << 4;
-  t = (x ^ x >>> 8) & 65280;
-  return x ^ t ^ t << 8;
-}
-function shuffle32(x) {
-  let t = (x ^ x >>> 8) & 65280;
-  x ^= t ^ t << 8;
-  t = (x ^ x >>> 4) & 15728880;
-  x ^= t ^ t << 4;
-  t = (x ^ x >>> 2) & 202116108;
-  x ^= t ^ t << 2;
-  t = (x ^ x >>> 1) & 572662306;
-  return x ^ t ^ t << 1;
-}
-function toBI(s, words) {
-  for (let i = 0; i < words; i += 2) {
-    const lo = unshuffle32(s[i]);
-    const hi = unshuffle32(s[i + 1]);
-    s[i] = lo & 65535 | hi << 16;
-    s[i + 1] = lo >>> 16 | hi & 4294901760;
-  }
-}
-function fromBI(s, words) {
-  for (let i = 0; i < words; i += 2) {
-    const ev = s[i];
-    const od = s[i + 1];
-    s[i] = shuffle32(ev & 65535 | od << 16);
-    s[i + 1] = shuffle32(ev >>> 16 | od & 4294901760);
-  }
-}
-function flipLC(s) {
-  s[2] = ~s[2];
-  s[3] = ~s[3];
-  s[14] = ~s[14];
-  s[15] = ~s[15];
-  s[16] = ~s[16];
-  s[17] = ~s[17];
-  s[28] = ~s[28];
-  s[29] = ~s[29];
-  s[34] = ~s[34];
-  s[35] = ~s[35];
-  s[44] = ~s[44];
-  s[45] = ~s[45];
-}
-var SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);
-function wipeScratch() {
-  for (let i = 0; i < 50; i++)
-    SHA3_SCRATCH[i] = 0;
-}
-function keccakP1600(s, rounds) {
-  toBI(s, 50);
-  flipLC(s);
-  _keccakP1600BI(s, SHA3_SCRATCH, rounds);
-  flipLC(s);
-  fromBI(s, 50);
-  wipeScratch();
-}
-function absorbBlocksBI(s, data, offset, blocks, rateWords, rounds) {
-  toBI(s, 50);
-  flipLC(s);
-  for (let b = 0; b < blocks; b++, offset += rateWords) {
-    for (let i = 0; i < rateWords; i += 2) {
-      const lo = unshuffle32(data[offset + i]);
-      const hi = unshuffle32(data[offset + i + 1]);
-      s[i] ^= lo & 65535 | hi << 16;
-      s[i + 1] ^= lo >>> 16 | hi & 4294901760;
-    }
-    _keccakP1600BI(s, SHA3_SCRATCH, rounds);
-  }
-  flipLC(s);
-  fromBI(s, 50);
-  wipeScratch();
-}
-var setBytes = Uint8Array.prototype.set;
-var checkRounds = (rounds) => {
-  anumber(rounds, "rounds");
-  if (rounds < 1 || rounds > 24)
-    throw new Error('"rounds" expected integer 1..24');
-};
-var Keccak = class _Keccak {
-  state;
-  pos = 0;
-  posOut = 0;
-  finished = false;
-  state32;
-  // Int32Array view of `stateI32Src` (normally `state32`) that the permutation runs on.
-  stateI32;
-  stateI32Src;
-  destroyed = false;
-  blockLen;
-  suffix;
-  outputLen;
-  canXOF;
-  enableXOF = false;
-  rounds;
-  // NOTE: we accept arguments in bytes instead of bits here.
-  constructor(blockLen, suffix, outputLen, enableXOF = false, rounds = 24) {
-    anumber(blockLen, "blockLen");
-    anumber(suffix, "suffix");
-    anumber(rounds, "rounds");
-    abool(enableXOF, "enableXOF");
-    this.blockLen = blockLen;
-    this.suffix = suffix;
-    this.outputLen = outputLen;
-    this.enableXOF = enableXOF;
-    this.canXOF = enableXOF;
-    this.rounds = rounds;
-    anumber(outputLen, "outputLen");
-    if (!(0 < blockLen && blockLen < 200))
-      throw new Error('"blockLen" must be 1..199');
-    const buffer = new ArrayBuffer(200);
-    this.state = new Uint8Array(buffer);
-    this.state32 = this.stateI32Src = new Uint32Array(buffer);
-    this.stateI32 = new Int32Array(buffer);
-  }
-  clone() {
-    return this._cloneInto();
-  }
-  keccak() {
-    const { state32, rounds } = this;
-    if (this.stateI32Src !== state32) {
-      this.stateI32 = _i32(state32);
-      this.stateI32Src = state32;
-    }
-    checkRounds(rounds);
-    swap32IfBE(state32);
-    keccakP1600(this.stateI32, rounds);
-    swap32IfBE(state32);
-    this.posOut = 0;
-    this.pos = 0;
-  }
-  update(data) {
-    aexists(this);
-    abytes(data);
-    const { blockLen, state, state32 } = this;
-    const len = data.length;
-    const canUseI32 = blockLen % 4 === 0 && data.byteOffset % 4 === 0;
-    const blockLen32 = blockLen >>> 2;
-    const dataI32 = canUseI32 && len >= blockLen ? _i32(data) : void 0;
-    const canBatchBI = isLE && blockLen % 8 === 0 && this.keccak === _Keccak.prototype.keccak;
-    for (let pos = 0; pos < len; ) {
-      if (dataI32 !== void 0 && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
-        if (this.stateI32Src !== state32) {
-          this.stateI32 = _i32(state32);
-          this.stateI32Src = state32;
-        }
-        const stateI32 = this.stateI32;
-        const blocks = Math.floor((len - pos) / blockLen);
-        if (canBatchBI && blocks >= 2) {
-          checkRounds(this.rounds);
-          absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, this.rounds);
-          pos += blocks * blockLen;
-          this.posOut = 0;
-          continue;
-        }
-        for (let i = 0, o = pos / 4; i < blockLen32; i++)
-          stateI32[i] ^= dataI32[o + i];
-        pos += blockLen;
-        this.pos = blockLen;
-        this.keccak();
-        continue;
-      }
-      const take = Math.min(blockLen - this.pos, len - pos);
-      for (let i = 0; i < take; i++)
-        state[this.pos++] ^= data[pos++];
-      if (this.pos === blockLen)
-        this.keccak();
-    }
-    return this;
-  }
-  finish() {
-    if (this.finished)
-      return;
-    this.finished = true;
-    const { state, suffix, pos, blockLen } = this;
-    state[pos] ^= suffix;
-    if ((suffix & 128) !== 0 && pos === blockLen - 1)
-      this.keccak();
-    state[blockLen - 1] ^= 128;
-    this.keccak();
-  }
-  writeInto(out, length) {
-    aexists(this, false);
-    abytes(out);
-    this.finish();
-    const bufferOut = this.state;
-    const { blockLen } = this;
-    for (let pos = 0, len = length ?? out.length; pos < len; ) {
-      if (this.posOut >= blockLen)
-        this.keccak();
-      const take = Math.min(blockLen - this.posOut, len - pos);
-      setBytes.call(out, bufferOut.subarray(this.posOut, this.posOut + take), pos);
-      this.posOut += take;
-      pos += take;
-    }
-    return out;
-  }
-  xofInto(out) {
-    if (!this.enableXOF)
-      throw new Error("XOF is not enabled");
-    return this.writeInto(out);
-  }
-  xof(bytes) {
-    return this.xofInto(new Uint8Array(_checkOutputLength(bytes, "bytes")));
-  }
-  digestInto(out) {
-    aoutput(out, this);
-    if (this.finished)
-      throw new Error("digest() was already called");
-    this.writeInto(out, this.outputLen);
-    this.destroy();
-  }
-  digest() {
-    aexists(this);
-    return _digestOutput(this);
-  }
-  destroy() {
-    this.destroyed = true;
-    this.state.fill(0);
-  }
-  _cloneInto(to) {
-    const { blockLen, suffix, outputLen, rounds, enableXOF } = this;
-    to ||= new _Keccak(blockLen, suffix, outputLen, enableXOF, rounds);
-    to.blockLen = blockLen;
-    to.state32.set(this.state32);
-    to.pos = this.pos;
-    to.posOut = this.posOut;
-    to.finished = this.finished;
-    to.rounds = rounds;
-    to.suffix = suffix;
-    to.outputLen = outputLen;
-    to.enableXOF = enableXOF;
-    to.canXOF = this.canXOF;
-    to.destroyed = this.destroyed;
-    return to;
-  }
-};
-function keccakOneShotCore(input2, len, suffix, blockLen, outputLen, state, state32, stateI32) {
-  for (let i = 0; i < len; i++)
-    state[i] = input2[i];
-  state[len] ^= suffix;
-  const inWords = (len >>> 3) + 1 << 1;
-  const lastInTail = len >= blockLen - 8;
-  if (lastInTail)
-    state[blockLen - 1] ^= 128;
-  swap32IfBE(state32);
-  toBI(stateI32, inWords);
-  if (!lastInTail)
-    stateI32[(blockLen >>> 2) - 1] = -2147483648;
-  flipLC(stateI32);
-  _keccakP1600BI(stateI32, SHA3_SCRATCH, 24);
-  flipLC(stateI32);
-  fromBI(stateI32, outputLen + 7 >>> 3 << 1);
-  swap32IfBE(state32);
-  wipeScratch();
-  const out = new Uint8Array(outputLen);
-  for (let i = 0; i < outputLen; i++)
-    out[i] = state[i];
-  return out;
-}
-var KeccakFixed = class _KeccakFixed {
-  state;
-  pos = 0;
-  posOut = 0;
-  finished = false;
-  state32;
-  stateI32;
-  destroyed = false;
-  blockLen;
-  suffix;
-  outputLen;
-  canXOF = false;
-  constructor(blockLen, suffix, outputLen) {
-    this.blockLen = blockLen;
-    this.suffix = suffix;
-    this.outputLen = outputLen;
-    const buffer = new ArrayBuffer(200);
-    this.state = new Uint8Array(buffer);
-    this.state32 = new Uint32Array(buffer);
-    this.stateI32 = new Int32Array(buffer);
-  }
-  clone() {
-    return this._cloneInto();
-  }
-  keccak() {
-    const { state32 } = this;
-    swap32IfBE(state32);
-    keccakP1600(this.stateI32, 24);
-    swap32IfBE(state32);
-    this.posOut = 0;
-    this.pos = 0;
-  }
-  update(data) {
-    aexists(this);
-    abytes(data);
-    const { blockLen, state, stateI32 } = this;
-    const len = data.length;
-    const blockLen32 = blockLen >>> 2;
-    const dataI32 = data.byteOffset % 4 === 0 && len >= blockLen ? _i32(data) : void 0;
-    for (let pos = 0; pos < len; ) {
-      if (dataI32 !== void 0 && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
-        const blocks = Math.floor((len - pos) / blockLen);
-        if (isLE && blocks >= 2) {
-          absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, 24);
-          pos += blocks * blockLen;
-          this.posOut = 0;
-          continue;
-        }
-        for (let i = 0, o = pos / 4; i < blockLen32; i++)
-          stateI32[i] ^= dataI32[o + i];
-        pos += blockLen;
-        this.keccak();
-        continue;
-      }
-      const take = Math.min(blockLen - this.pos, len - pos);
-      for (let i = 0; i < take; i++)
-        state[this.pos++] ^= data[pos++];
-      if (this.pos === blockLen)
-        this.keccak();
-    }
-    return this;
-  }
-  digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
-    this.finished = true;
-    const { state, suffix, pos, blockLen, outputLen } = this;
-    state[pos] ^= suffix;
-    state[blockLen - 1] ^= 128;
-    this.keccak();
-    for (let i = 0; i < outputLen; i++)
-      out[i] = state[i];
-    this.destroy();
-  }
-  digest() {
-    aexists(this);
-    const out = new Uint8Array(this.outputLen);
-    this.digestInto(out);
-    return out;
-  }
-  destroy() {
-    this.destroyed = true;
-    this.state.fill(0);
-  }
-  _cloneInto(to) {
-    const { blockLen, suffix, outputLen } = this;
-    to ||= new _KeccakFixed(blockLen, suffix, outputLen);
-    to.blockLen = blockLen;
-    to.state32.set(this.state32);
-    to.pos = this.pos;
-    to.posOut = this.posOut;
-    to.finished = this.finished;
-    to.suffix = suffix;
-    to.outputLen = outputLen;
-    to.destroyed = this.destroyed;
-    return to;
-  }
-};
-var genKeccak = (suffix, blockLen, outputLen, info) => {
-  const stateful = _createHasher(() => new KeccakFixed(blockLen, suffix, outputLen), info);
-  const buf = new ArrayBuffer(200);
-  const sharedState = new Uint8Array(buf);
-  const sharedState32 = new Uint32Array(buf);
-  const sharedStateI32 = new Int32Array(buf);
-  let busy = false;
-  const hashOneShot = (input2, len) => {
-    const shared = !busy;
-    const b = shared ? buf : new ArrayBuffer(200);
-    const state = shared ? sharedState : new Uint8Array(b);
-    const state32 = shared ? sharedState32 : new Uint32Array(b);
-    const stateI32 = shared ? sharedStateI32 : new Int32Array(b);
-    if (shared)
-      busy = true;
-    try {
-      return keccakOneShotCore(input2, len, suffix, blockLen, outputLen, state, state32, stateI32);
-    } finally {
-      for (let i = 0; i < 50; i++)
-        stateI32[i] = 0;
-      if (shared)
-        busy = false;
-    }
-  };
-  return _wrapShortHash(stateful, blockLen - 1, hashOneShot);
-};
-var sha3_256 = /* @__PURE__ */ genKeccak(
-  6,
-  136,
-  32,
-  /* @__PURE__ */ oidNist(8)
-);
-var genShake = (suffix, blockLen, outputLen, info = {}) => _createXOFHasher((opts = {}) => {
-  opts = checkOpts({}, opts, "opts", ["dkLen"]);
-  return new Keccak(blockLen, suffix, opts.dkLen === void 0 ? outputLen : opts.dkLen, true);
-}, info);
-var shake256 = /* @__PURE__ */ genShake(31, 136, 32, /* @__PURE__ */ oidNist(12));
-
-// node_modules/@noble/post-quantum/_hashes.js
-var KECCAK_LC_MASK = 4342146;
-function unshuffle322(x) {
-  let t = (x ^ x >>> 1) & 572662306;
-  x ^= t ^ t << 1;
-  t = (x ^ x >>> 2) & 202116108;
-  x ^= t ^ t << 2;
-  t = (x ^ x >>> 4) & 15728880;
-  x ^= t ^ t << 4;
-  t = (x ^ x >>> 8) & 65280;
-  return x ^ t ^ t << 8;
-}
-function shuffle322(x) {
-  let t = (x ^ x >>> 8) & 65280;
-  x ^= t ^ t << 8;
-  t = (x ^ x >>> 4) & 15728880;
-  x ^= t ^ t << 4;
-  t = (x ^ x >>> 2) & 202116108;
-  x ^= t ^ t << 2;
-  t = (x ^ x >>> 1) & 572662306;
-  return x ^ t ^ t << 1;
-}
-function initLCState(s) {
-  s.fill(0);
-  s[2] = -1;
-  s[3] = -1;
-  s[14] = -1;
-  s[15] = -1;
-  s[16] = -1;
-  s[17] = -1;
-  s[28] = -1;
-  s[29] = -1;
-  s[34] = -1;
-  s[35] = -1;
-  s[44] = -1;
-  s[45] = -1;
-}
-function xorBytesBI(s, dstWord, src, srcOff, lanes) {
-  for (let i = 0; i < lanes; i++, dstWord += 2, srcOff += 8) {
-    const lo = unshuffle322(src[srcOff] | src[srcOff + 1] << 8 | src[srcOff + 2] << 16 | src[srcOff + 3] << 24);
-    const hi = unshuffle322(src[srcOff + 4] | src[srcOff + 5] << 8 | src[srcOff + 6] << 16 | src[srcOff + 7] << 24);
-    s[dstWord] ^= lo & 65535 | hi << 16;
-    s[dstWord + 1] ^= lo >>> 16 | hi & 4294901760;
-  }
-}
-function writeBILane(dst, dstOff, ev, od) {
-  const lo = shuffle322(ev & 65535 | od << 16);
-  const hi = shuffle322(ev >>> 16 | od & 4294901760);
-  dst[dstOff] = lo;
-  dst[dstOff + 1] = lo >>> 8;
-  dst[dstOff + 2] = lo >>> 16;
-  dst[dstOff + 3] = lo >>> 24;
-  dst[dstOff + 4] = hi;
-  dst[dstOff + 5] = hi >>> 8;
-  dst[dstOff + 6] = hi >>> 16;
-  dst[dstOff + 7] = hi >>> 24;
-}
-function writeBIState(dst, dstOff, s, nLanes) {
-  writeBILane(dst, dstOff, s[0], s[1]);
-  writeBILane(dst, dstOff + 8, ~s[2], ~s[3]);
-  if (nLanes >= 3)
-    writeBILane(dst, dstOff + 16, s[4], s[5]);
-  if (nLanes === 4)
-    writeBILane(dst, dstOff + 24, s[6], s[7]);
-}
-function unpackBILanes(dst, dstOff, s, lanes) {
-  for (let lane = 0; lane < lanes; lane++) {
-    const m = KECCAK_LC_MASK >>> lane & 1 ? -1 : 0;
-    writeBILane(dst, dstOff + (lane << 3), s[lane << 1] ^ m, s[(lane << 1) + 1] ^ m);
-  }
-}
-function keccakAbsorbBI(s, t, buf, rate, ds, in1, in2 = null, in3 = null) {
-  const rateLanes = rate >>> 3;
-  initLCState(s);
-  let pos = 0;
-  const absorb = (src) => {
-    let off = 0;
-    const len = src.length;
-    if (pos > 0) {
-      const need = rate - pos;
-      if (len < need) {
-        buf.set(src, pos);
-        pos += len;
-        return;
-      }
-      buf.set(src.subarray(0, need), pos);
-      xorBytesBI(s, 0, buf, 0, rateLanes);
-      _keccakP1600BI(s, t);
-      off = need;
-      pos = 0;
-    }
-    while (off + rate <= len) {
-      xorBytesBI(s, 0, src, off, rateLanes);
-      _keccakP1600BI(s, t);
-      off += rate;
-    }
-    if (off < len) {
-      buf.set(src.subarray(off), 0);
-      pos = len - off;
-    }
-  };
-  absorb(in1);
-  if (in2 !== null)
-    absorb(in2);
-  if (in3 !== null)
-    absorb(in3);
-  const tailLanes = pos + 8 >>> 3;
-  buf.fill(0, pos, tailLanes << 3);
-  buf[pos] = pos === rate - 1 ? ds | 128 : ds;
-  xorBytesBI(s, 0, buf, 0, tailLanes);
-  if (pos < rate - 1)
-    s[(rateLanes << 1) - 1] ^= 2147483648 | 0;
-  _keccakP1600BI(s, t);
-}
-
-// node_modules/@noble/post-quantum/utils.js
-var abytesDoc = abytes;
-var randomBytes3 = randomBytes;
-function aobject3(value, title = "object") {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.prototype.toString.call(value) !== "[object Object]")
-    throw new TypeError(title === "object" ? "expected valid options object" : `"${title}" expected object, got type=${typeof value}`);
-  return value;
-}
-function equalBytes(a, b) {
-  a = abytes(a);
-  b = abytes(b);
-  if (a.length !== b.length)
-    return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++)
-    diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-function copyBytes2(bytes) {
-  return new Uint8Array(abytes(bytes));
-}
-function splitCoder(label, ...lengths) {
-  const getLength = (c) => typeof c === "number" ? c : c.bytesLen;
-  for (let i = 0; i < lengths.length; i++)
-    anumber(getLength(lengths[i]), `lengths[${i}]`);
-  const bytesLen = lengths.reduce((sum, a) => sum + getLength(a), 0);
-  return {
-    bytesLen,
-    encode: (bufs) => {
-      const res = new Uint8Array(bytesLen);
-      for (let i = 0, pos = 0; i < lengths.length; i++) {
-        const c = lengths[i];
-        const l = getLength(c);
-        const b = typeof c === "number" ? bufs[i] : c.encode(bufs[i]);
-        abytes(b, l, label);
-        res.set(b, pos);
-        if (typeof c !== "number")
-          b.fill(0);
-        pos += l;
-      }
-      return res;
-    },
-    decode: (buf) => {
-      abytes(buf, bytesLen, label);
-      const res = [];
-      for (const c of lengths) {
-        const l = getLength(c);
-        const b = buf.subarray(0, l);
-        res.push(typeof c === "number" ? b : c.decode(b));
-        buf = buf.subarray(l);
-      }
-      return res;
-    }
-  };
-}
-function cleanBytes(...list) {
-  for (const t of list) {
-    if (Array.isArray(t))
-      for (const b of t)
-        b.fill(0);
-    else if (t)
-      t.fill(0);
-  }
-}
-
-// node_modules/@noble/post-quantum/ml-kem.js
-var N = 256;
-var Q = 3329;
-var Q_HALF = 1664;
-var F = 3303;
-var ROOT_OF_UNITY = 17;
-var QINV = -3327;
-var F_MONT = 512;
-var PARAMS = /* @__PURE__ */ (() => Object.freeze({
-  512: Object.freeze({ N, Q, K: 2, ETA1: 3, ETA2: 2, du: 10, dv: 4, RBGstrength: 128 }),
-  768: Object.freeze({ N, Q, K: 3, ETA1: 2, ETA2: 2, du: 10, dv: 4, RBGstrength: 192 }),
-  1024: Object.freeze({ N, Q, K: 4, ETA1: 2, ETA2: 2, du: 11, dv: 5, RBGstrength: 256 })
-}))();
-var NTT_TABLES = /* @__PURE__ */ (() => {
-  const cmodQ = (x) => {
-    const r = (x % Q + Q) % Q;
-    return r > Q_HALF ? r - Q : r;
-  };
-  const pows = new Uint16Array(128);
-  let p = 1;
-  for (let i = 0; i < 128; i++) {
-    pows[i] = p;
-    p = p * ROOT_OF_UNITY % Q;
-  }
-  const zetasMont = new Int16Array(128);
-  let z1 = 0;
-  for (let i = 0; i < 128; i++) {
-    let brv = 0;
-    for (let b = 0, x = i; b < 7; b++, x >>= 1)
-      brv = brv << 1 | x & 1;
-    const z = pows[brv];
-    if (i === 1)
-      z1 = z;
-    zetasMont[i] = cmodQ(z * 65536);
-  }
-  const gammasMont = new Int16Array(128);
-  for (let i = 0; i < 128; i++) {
-    const zm = zetasMont[64 + (i >> 1)];
-    gammasMont[i] = i & 1 ? -zm : zm;
-  }
-  const z1fMont = cmodQ(z1 * F * 65536);
-  return { zetasMont, gammasMont, z1fMont };
-})();
-function nttForward(a, off) {
-  const { zetasMont } = NTT_TABLES;
-  let k = 0;
-  for (let len = 128; len >= 8; len >>= 2) {
-    const half = len >> 1, step = len << 1;
-    for (let start = 0; start < N; start += step) {
-      const z0 = zetasMont[++k], k1 = k << 1;
-      const z1 = zetasMont[k1], z2 = zetasMont[k1 + 1];
-      for (let j = off + start, end = off + start + half; j < end; j++) {
-        const j1 = j + half, j2 = j + len, j3 = j2 + half;
-        const x0 = a[j], x1 = a[j1], x2 = a[j2], x3 = a[j3];
-        const p2 = Math.imul(x2, z0);
-        const t2 = p2 - Math.imul(Math.imul(p2, QINV) << 16 >> 16, Q) >> 16;
-        const p3 = Math.imul(x3, z0);
-        const t3 = p3 - Math.imul(Math.imul(p3, QINV) << 16 >> 16, Q) >> 16;
-        const y0 = x0 + t2 | 0, y2 = x0 - t2 | 0, y1 = x1 + t3 | 0, y3 = x1 - t3 | 0;
-        const q1 = Math.imul(y1, z1);
-        const u1 = q1 - Math.imul(Math.imul(q1, QINV) << 16 >> 16, Q) >> 16;
-        const q3 = Math.imul(y3, z2);
-        const u3 = q3 - Math.imul(Math.imul(q3, QINV) << 16 >> 16, Q) >> 16;
-        a[j] = y0 + u1 | 0;
-        a[j1] = y0 - u1 | 0;
-        a[j2] = y2 + u3 | 0;
-        a[j3] = y2 - u3 | 0;
-      }
-    }
-    k += N / len;
-  }
-  for (let start = 0; start < N; start += 4) {
-    const z = zetasMont[++k], j = off + start;
-    const x0 = a[j], x2 = a[j + 2], p0 = Math.imul(x2, z);
-    const t0 = p0 - Math.imul(Math.imul(p0, QINV) << 16 >> 16, Q) >> 16;
-    a[j] = x0 + t0 | 0;
-    a[j + 2] = x0 - t0 | 0;
-    const x1 = a[j + 1], x3 = a[j + 3], p1 = Math.imul(x3, z);
-    const t1 = p1 - Math.imul(Math.imul(p1, QINV) << 16 >> 16, Q) >> 16;
-    a[j + 1] = x1 + t1 | 0;
-    a[j + 3] = x1 - t1 | 0;
-  }
-}
-function nttInverse(a, off) {
-  const { zetasMont, z1fMont } = NTT_TABLES;
-  let k = 127;
-  for (let start = 0; start < N; start += 4) {
-    const z = zetasMont[k--], j = off + start;
-    const x0 = a[j], x2 = a[j + 2], d0 = x2 - x0 | 0, p0 = Math.imul(d0, z);
-    a[j] = x0 + x2 | 0;
-    a[j + 2] = p0 - Math.imul(Math.imul(p0, QINV) << 16 >> 16, Q) >> 16;
-    const x1 = a[j + 1], x3 = a[j + 3], d1 = x3 - x1 | 0, p1 = Math.imul(d1, z);
-    a[j + 1] = x1 + x3 | 0;
-    a[j + 3] = p1 - Math.imul(Math.imul(p1, QINV) << 16 >> 16, Q) >> 16;
-  }
-  for (let len = 4; len <= 16; len <<= 2) {
-    const dbl = len << 1, step = len << 2;
-    for (let start = 0, kp = 128 / len - 1; start < N; start += step, kp--) {
-      const kR = kp << 1, kL = kR + 1;
-      const zL2 = zetasMont[kL], zR2 = zetasMont[kR], zP = zetasMont[kp];
-      for (let j = off + start, end = off + start + len; j < end; j++) {
-        const j1 = j + len, j2 = j + dbl, j3 = j2 + len;
-        const x0 = a[j], x1 = a[j1], x2 = a[j2], x3 = a[j3];
-        const y0 = x0 + x1 | 0, d0 = x1 - x0 | 0, p0 = Math.imul(d0, zL2);
-        const y1 = p0 - Math.imul(Math.imul(p0, QINV) << 16 >> 16, Q) >> 16;
-        const y2 = x2 + x3 | 0, d1 = x3 - x2 | 0, p1 = Math.imul(d1, zR2);
-        const y3 = p1 - Math.imul(Math.imul(p1, QINV) << 16 >> 16, Q) >> 16;
-        a[j] = y0 + y2 | 0;
-        const d2 = y2 - y0 | 0, p2 = Math.imul(d2, zP);
-        a[j2] = p2 - Math.imul(Math.imul(p2, QINV) << 16 >> 16, Q) >> 16;
-        a[j1] = y1 + y3 | 0;
-        const d3 = y3 - y1 | 0, p3 = Math.imul(d3, zP);
-        a[j3] = p3 - Math.imul(Math.imul(p3, QINV) << 16 >> 16, Q) >> 16;
-      }
-    }
-  }
-  const zL = zetasMont[3], zR = zetasMont[2];
-  for (let j = off, end = off + 64; j < end; j++) {
-    const j1 = j + 64, j2 = j + 128, j3 = j + 192;
-    const x0 = a[j], x1 = a[j1], x2 = a[j2], x3 = a[j3];
-    const y0 = x0 + x1 | 0, d0 = x1 - x0 | 0, p0 = Math.imul(d0, zL);
-    const y1 = p0 - Math.imul(Math.imul(p0, QINV) << 16 >> 16, Q) >> 16;
-    const y2 = x2 + x3 | 0, d1 = x3 - x2 | 0, p1 = Math.imul(d1, zR);
-    const y3 = p1 - Math.imul(Math.imul(p1, QINV) << 16 >> 16, Q) >> 16;
-    const s0 = y0 + y2 | 0, pS0 = Math.imul(s0, F_MONT);
-    a[j] = pS0 - Math.imul(Math.imul(pS0, QINV) << 16 >> 16, Q) >> 16;
-    const d2 = y2 - y0 | 0, pD2 = Math.imul(d2, z1fMont);
-    a[j2] = pD2 - Math.imul(Math.imul(pD2, QINV) << 16 >> 16, Q) >> 16;
-    const s1 = y1 + y3 | 0, pS1 = Math.imul(s1, F_MONT);
-    a[j1] = pS1 - Math.imul(Math.imul(pS1, QINV) << 16 >> 16, Q) >> 16;
-    const d3 = y3 - y1 | 0, pD3 = Math.imul(d3, z1fMont);
-    a[j3] = pD3 - Math.imul(Math.imul(pD3, QINV) << 16 >> 16, Q) >> 16;
-  }
-}
-function pack12(out, outOff, p, pOff) {
-  for (let i = 0; i < 128; i++) {
-    const j = pOff + (i << 1), o = outOff + i * 3;
-    const t0 = p[j], t1 = p[j + 1];
-    out[o] = t0;
-    out[o + 1] = t0 >> 8 | t1 << 4;
-    out[o + 2] = t1 >> 4;
-  }
-}
-function unpack12(out, outOff, src, srcOff) {
-  for (let i = 0; i < 128; i++) {
-    const j = outOff + (i << 1), o = srcOff + i * 3;
-    const b0 = src[o], b1 = src[o + 1], b2 = src[o + 2];
-    const d0 = (b0 | (b1 & 15) << 8) - Q, d1 = (b1 >> 4 | b2 << 4) - Q;
-    out[j] = d0 + (d0 >> 31 & Q);
-    out[j + 1] = d1 + (d1 >> 31 & Q);
-  }
-}
-function unpack12Checked(out, outOff, src, srcOff, fn) {
-  for (let i = 0; i < 128; i++) {
-    const j = outOff + (i << 1), o = srcOff + i * 3;
-    const b0 = src[o], b1 = src[o + 1], b2 = src[o + 2];
-    const t0 = b0 | (b1 & 15) << 8, t1 = b1 >> 4 | b2 << 4;
-    if (t0 >= Q || t1 >= Q)
-      throw new Error(`ML-KEM.${fn}: wrong publicKey modulus`);
-    out[j] = t0;
-    out[j + 1] = t1;
-  }
-}
-function compressPack1(out, outOff, p) {
-  for (let i = 0; i < 32; i++) {
-    const j = i << 3, o = outOff + i;
-    const t0 = (p[j] - 833 ^ p[j] - 2497) >>> 31, t1 = (p[j + 1] - 833 ^ p[j + 1] - 2497) >>> 31, t2 = (p[j + 2] - 833 ^ p[j + 2] - 2497) >>> 31, t3 = (p[j + 3] - 833 ^ p[j + 3] - 2497) >>> 31, t4 = (p[j + 4] - 833 ^ p[j + 4] - 2497) >>> 31, t5 = (p[j + 5] - 833 ^ p[j + 5] - 2497) >>> 31, t6 = (p[j + 6] - 833 ^ p[j + 6] - 2497) >>> 31, t7 = (p[j + 7] - 833 ^ p[j + 7] - 2497) >>> 31;
-    out[o] = t0 | t1 << 1 | t2 << 2 | t3 << 3 | t4 << 4 | t5 << 5 | t6 << 6 | t7 << 7;
-  }
-}
-function unpackDecompress1(out, src, srcOff) {
-  for (let i = 0; i < 32; i++) {
-    const j = i << 3, o = srcOff + i;
-    const b0 = src[o];
-    out[j] = -(b0 & 1) & 1665;
-    out[j + 1] = -(b0 >> 1 & 1) & 1665;
-    out[j + 2] = -(b0 >> 2 & 1) & 1665;
-    out[j + 3] = -(b0 >> 3 & 1) & 1665;
-    out[j + 4] = -(b0 >> 4 & 1) & 1665;
-    out[j + 5] = -(b0 >> 5 & 1) & 1665;
-    out[j + 6] = -(b0 >> 6 & 1) & 1665;
-    out[j + 7] = -(b0 >> 7) & 1665;
-  }
-}
-function compressPack4(out, outOff, p) {
-  for (let i = 0; i < 128; i++) {
-    const j = i << 1, o = outOff + i;
-    const t0 = Math.imul(p[j], 1260) + 131068 >>> 18 & 15, t1 = Math.imul(p[j + 1], 1260) + 131068 >>> 18 & 15;
-    out[o] = t0 | t1 << 4;
-  }
-}
-function unpackDecompress4(out, src, srcOff) {
-  for (let i = 0; i < 128; i++) {
-    const j = i << 1, o = srcOff + i;
-    const b0 = src[o];
-    out[j] = Math.imul(b0 & 15, Q) + 8 >>> 4;
-    out[j + 1] = Math.imul(b0 >> 4, Q) + 8 >>> 4;
-  }
-}
-function compress10(x) {
-  const u = (x << 10) + 1664, q = Math.imul(u >> 7, 20158) >> 19;
-  return q + (3328 - (u - Math.imul(q, Q)) >>> 31) & 1023;
-}
-function compressPack10(out, outOff, p) {
-  for (let i = 0; i < 64; i++) {
-    const j = i << 2, o = outOff + i * 5;
-    const t0 = compress10(p[j]), t1 = compress10(p[j + 1]), t2 = compress10(p[j + 2]), t3 = compress10(p[j + 3]);
-    out[o] = t0;
-    out[o + 1] = t0 >> 8 | t1 << 2;
-    out[o + 2] = t1 >> 6 | t2 << 4;
-    out[o + 3] = t2 >> 4 | t3 << 6;
-    out[o + 4] = t3 >> 2;
-  }
-}
-function unpackDecompress10(out, src, srcOff) {
-  for (let i = 0; i < 64; i++) {
-    const j = i << 2, o = srcOff + i * 5;
-    const b0 = src[o], b1 = src[o + 1], b2 = src[o + 2], b3 = src[o + 3], b4 = src[o + 4];
-    out[j] = Math.imul(b0 | (b1 & 3) << 8, Q) + 512 >>> 10;
-    out[j + 1] = Math.imul(b1 >> 2 | (b2 & 15) << 6, Q) + 512 >>> 10;
-    out[j + 2] = Math.imul(b2 >> 4 | (b3 & 63) << 4, Q) + 512 >>> 10;
-    out[j + 3] = Math.imul(b3 >> 6 | b4 << 2, Q) + 512 >>> 10;
-  }
-}
-function barrettCanon(v) {
-  const q = Math.imul(v, 20159) + 33554432 >> 26;
-  const r = v - Math.imul(q, Q) | 0;
-  return r + (r >> 31 & Q) | 0;
-}
-function barrettLarge(v) {
-  const q1 = Math.imul(v >> 14, 20159) + 2048 >> 12;
-  const r1 = v - Math.imul(q1, Q) | 0;
-  const q2 = Math.imul(r1, 20159) + 33554432 >> 26;
-  return r1 - Math.imul(q2, Q) | 0;
-}
-function canonModQ(v) {
-  const r = barrettLarge(v);
-  return r + (r >> 31 & Q) | 0;
-}
-function baseMulAccum(acc, a, aOff, b, bOff) {
-  const { gammasMont } = NTT_TABLES;
-  for (let i = 0; i < 128; i++) {
-    const i2 = i << 1;
-    const a0 = a[aOff + i2];
-    const a1 = a[aOff + i2 + 1];
-    const b0 = b[bOff + i2];
-    const b1 = b[bOff + i2 + 1];
-    const p1 = Math.imul(a1, b1);
-    const t1 = p1 - Math.imul(Math.imul(p1, QINV) << 16 >> 16, Q) >> 16;
-    acc[i2] = acc[i2] + Math.imul(a0, b0) + Math.imul(t1, gammasMont[i]) | 0;
-    acc[i2 + 1] = acc[i2 + 1] + Math.imul(a0, b1) + Math.imul(a1, b0) | 0;
-  }
-}
-function precomputeBaseMulG(vec, outG, K) {
-  const { gammasMont } = NTT_TABLES;
-  for (let j = 0; j < K; j++) {
-    const vOff = j * N;
-    const gOff = j * 128;
-    for (let i = 0; i < 128; i++) {
-      const p = Math.imul(vec[vOff + (i << 1) + 1], gammasMont[i]);
-      outG[gOff + i] = p - Math.imul(Math.imul(p, QINV) << 16 >> 16, Q) >> 16;
-    }
-  }
-}
-function baseMulAccumG(acc, a, b, bOff, bG, bGOff) {
-  for (let i = 0; i < 128; i++) {
-    const i2 = i << 1;
-    const a0 = a[i2];
-    const a1 = a[i2 + 1];
-    const b0 = b[bOff + i2];
-    const b1 = b[bOff + i2 + 1];
-    acc[i2] = acc[i2] + Math.imul(a0, b0) + Math.imul(a1, bG[bGOff + i]) | 0;
-    acc[i2 + 1] = acc[i2 + 1] + Math.imul(a0, b1) + Math.imul(a1, b0) | 0;
-  }
-}
-function baseMulDotG(out, a, aBase, b, bG, K) {
-  for (let i = 0; i < 128; i++) {
-    const i2 = i << 1;
-    let c0 = 0;
-    let c1 = 0;
-    for (let j = 0; j < K; j++) {
-      const aj = aBase + j * N + i2;
-      const bj = j * N + i2;
-      const a0 = a[aj];
-      const a1 = a[aj + 1];
-      const b0 = b[bj];
-      const b1 = b[bj + 1];
-      c0 = c0 + Math.imul(a0, b0) + Math.imul(a1, bG[j * 128 + i]) | 0;
-      c1 = c1 + Math.imul(a0, b1) + Math.imul(a1, b0) | 0;
-    }
-    out[i2] = barrettLarge(c0);
-    out[i2 + 1] = barrettLarge(c1);
-  }
-}
-function reducePolyForINTT(acc) {
-  for (let i = 0; i < N; i++)
-    acc[i] = barrettLarge(acc[i]);
-}
-function newSponge() {
-  return {
-    s: new Int32Array(50),
-    t: new Int32Array(50),
-    tpl: new Int32Array(50),
-    b: new Uint8Array(192)
-  };
-}
-function cleanSponge(sp) {
-  cleanBytes(sp.s, sp.t, sp.tpl, sp.b);
-}
-function writeBIState64(dst, s) {
-  writeBILane(dst, 0, s[0], s[1]);
-  writeBILane(dst, 8, ~s[2], ~s[3]);
-  writeBILane(dst, 16, s[4], s[5]);
-  writeBILane(dst, 24, s[6], s[7]);
-  writeBILane(dst, 32, s[8], s[9]);
-  writeBILane(dst, 40, s[10], s[11]);
-  writeBILane(dst, 48, s[12], s[13]);
-  writeBILane(dst, 56, ~s[14], ~s[15]);
-}
-function hashG33(sp, seed, k, out) {
-  const { s, t } = sp;
-  initLCState(s);
-  xorBytesBI(s, 0, seed, 0, 4);
-  const lo4 = unshuffle322(k | 1536);
-  s[8] ^= lo4 & 65535;
-  s[9] ^= lo4 >>> 16;
-  s[17] ^= 2147483648 | 0;
-  _keccakP1600BI(s, t);
-  writeBIState64(out, s);
-}
-function hashG64(sp, m, h, out) {
-  const { s, t } = sp;
-  initLCState(s);
-  xorBytesBI(s, 0, m, 0, 4);
-  xorBytesBI(s, 8, h, 0, 4);
-  s[16] ^= 2;
-  s[17] ^= 2147483649 | 0;
-  _keccakP1600BI(s, t);
-  writeBIState64(out, s);
-}
-function hashH(sp, ek, out) {
-  keccakAbsorbBI(sp.s, sp.t, sp.b, 136, 6, ek);
-  writeBIState(out, 0, sp.s, 4);
-}
-function hashJ(sp, z, ct, out) {
-  keccakAbsorbBI(sp.s, sp.t, sp.b, 136, 31, z, ct);
-  writeBIState(out, 0, sp.s, 4);
-}
-function initTpl32(tpl, seed, endWord) {
-  initLCState(tpl);
-  xorBytesBI(tpl, 0, seed, 0, 4);
-  tpl[endWord] ^= 2147483648 | 0;
-}
-function sampleNTTFromTpl(sp, tpl, out, off, x, y) {
-  const { s, t } = sp;
-  s.set(tpl);
-  const lo4 = unshuffle322(x | y << 8 | 2031616);
-  s[8] ^= lo4 & 65535;
-  s[9] ^= lo4 >>> 16;
-  let j = 0;
-  while (j < N) {
-    _keccakP1600BI(s, t);
-    for (let lane = 0; lane < 21 && j < N; lane += 3) {
-      const i0 = lane << 1;
-      const m0 = KECCAK_LC_MASK >>> lane & 1 ? -1 : 0;
-      const e0 = s[i0] ^ m0, o0 = s[i0 + 1] ^ m0;
-      const m1 = KECCAK_LC_MASK >>> lane + 1 & 1 ? -1 : 0;
-      const e1 = s[i0 + 2] ^ m1, o1 = s[i0 + 3] ^ m1;
-      const m2 = KECCAK_LC_MASK >>> lane + 2 & 1 ? -1 : 0;
-      const e2 = s[i0 + 4] ^ m2, o2 = s[i0 + 5] ^ m2;
-      if (j <= 240) {
-        const w0 = shuffle322(e0 & 65535 | o0 << 16);
-        const w1 = shuffle322(e0 >>> 16 | o0 & 4294901760);
-        const w2 = shuffle322(e1 & 65535 | o1 << 16);
-        const w3 = shuffle322(e1 >>> 16 | o1 & 4294901760);
-        const w4 = shuffle322(e2 & 65535 | o2 << 16);
-        const w5 = shuffle322(e2 >>> 16 | o2 & 4294901760);
-        let d;
-        d = w0 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w0 >>> 12 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = (w0 >>> 24 | w1 << 8) & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w1 >>> 4 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w1 >>> 16 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = (w1 >>> 28 | w2 << 4) & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w2 >>> 8 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w2 >>> 20;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w3 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w3 >>> 12 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = (w3 >>> 24 | w4 << 8) & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w4 >>> 4 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w4 >>> 16 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = (w4 >>> 28 | w5 << 4) & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w5 >>> 8 & 4095;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-        d = w5 >>> 20;
-        out[off + j] = d;
-        j += d - Q >>> 31;
-      } else {
-        const b = sp.b;
-        writeBILane(b, 0, e0, o0);
-        writeBILane(b, 8, e1, o1);
-        writeBILane(b, 16, e2, o2);
-        for (let p = 0; p < 24 && j < N; p += 3) {
-          const d1 = b[p] | (b[p + 1] & 15) << 8;
-          if (d1 < Q)
-            out[off + j++] = d1;
-          const d2 = b[p + 1] >> 4 | b[p + 2] << 4;
-          if (d2 < Q && j < N)
-            out[off + j++] = d2;
-        }
-      }
-    }
-  }
-}
-function cbd2(out, off, buf) {
-  for (let i = 0; i < 32; i++) {
-    const o = i << 2, j = off + (i << 3);
-    const t = buf[o] | buf[o + 1] << 8 | buf[o + 2] << 16 | buf[o + 3] << 24;
-    const d = (t & 1431655765) + (t >>> 1 & 1431655765);
-    out[j] = (d & 3) - (d >>> 2 & 3);
-    out[j + 1] = (d >>> 4 & 3) - (d >>> 6 & 3);
-    out[j + 2] = (d >>> 8 & 3) - (d >>> 10 & 3);
-    out[j + 3] = (d >>> 12 & 3) - (d >>> 14 & 3);
-    out[j + 4] = (d >>> 16 & 3) - (d >>> 18 & 3);
-    out[j + 5] = (d >>> 20 & 3) - (d >>> 22 & 3);
-    out[j + 6] = (d >>> 24 & 3) - (d >>> 26 & 3);
-    out[j + 7] = (d >>> 28 & 3) - (d >>> 30 & 3);
-  }
-}
-function sampleCBD2(sp, tpl, out, off, nonce) {
-  const { s, t, b } = sp;
-  s.set(tpl);
-  const lo4 = unshuffle322(nonce | 7936);
-  s[8] ^= lo4 & 65535;
-  s[9] ^= lo4 >>> 16;
-  _keccakP1600BI(s, t);
-  unpackBILanes(b, 0, s, 16);
-  cbd2(out, off, b);
-}
-function selectKey(cipherText, cipherText2, Khat, Kbar) {
-  let diff = 0;
-  for (let i = 0; i < cipherText.length; i++)
-    diff |= cipherText[i] ^ cipherText2[i];
-  const mask = diff - 1 >> 31 & 255;
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 32; i++)
-    out[i] = Kbar[i] ^ mask & (Khat[i] ^ Kbar[i]);
-  return out;
-}
-function createKyber(params, coders) {
-  const { K, du, dv } = params;
-  const { cPackU, uDecompU, cPackV, uDecompV, cbd1 } = coders;
-  const dkPkeLen = 384 * K;
-  const pkLen = dkPkeLen + 32;
-  const skLen = 2 * dkPkeLen + 96;
-  const duBytes = 32 * du;
-  const dvBytes = 32 * dv;
-  const ctLen = K * duBytes + dvBytes;
-  const msgLen = 32;
-  const seedLen = 64;
-  const encryptCore = (tHat, A, rho, msg, seed, sponge) => {
-    const rHatLen = K * N;
-    const rHatGLen = K * 128;
-    const baseTmp = rHatLen + rHatGLen;
-    const basePolyE = baseTmp + N;
-    const baseTplSeed = basePolyE + N;
-    const slabLen = A === null ? baseTplSeed + 50 + N + 50 : baseTplSeed + 50;
-    const slab = new Int32Array(slabLen);
-    const rHat = slab.subarray(0, rHatLen);
-    const rHatG = slab.subarray(rHatLen, baseTmp);
-    const tmp = slab.subarray(baseTmp, basePolyE);
-    const polyE = slab.subarray(basePolyE, baseTplSeed);
-    const tplSeed = slab.subarray(baseTplSeed, baseTplSeed + 50);
-    const polyA = A === null ? slab.subarray(baseTplSeed + 50, baseTplSeed + 50 + N) : null;
-    const tplA = A === null ? slab.subarray(baseTplSeed + 50 + N, slabLen) : null;
-    try {
-      initTpl32(tplSeed, seed, 33);
-      if (tplA !== null)
-        initTpl32(tplA, rho, 41);
-      for (let i = 0; i < K; i++) {
-        cbd1(sponge, tplSeed, rHat, i * N, i);
-        nttForward(rHat, i * N);
-      }
-      precomputeBaseMulG(rHat, rHatG, K);
-      const cipherText = new Uint8Array(ctLen);
-      for (let i = 0; i < K; i++) {
-        if (A !== null) {
-          baseMulDotG(tmp, A, i * K * N, rHat, rHatG, K);
-        } else {
-          tmp.fill(0);
-          for (let j = 0; j < K; j++) {
-            sampleNTTFromTpl(sponge, tplA, polyA, 0, i, j);
-            baseMulAccumG(tmp, polyA, rHat, j * N, rHatG, j * 128);
-          }
-          reducePolyForINTT(tmp);
-        }
-        nttInverse(tmp, 0);
-        sampleCBD2(sponge, tplSeed, polyE, 0, K + i);
-        for (let m = 0; m < N; m++)
-          tmp[m] = barrettCanon(tmp[m] + polyE[m] | 0);
-        cPackU(cipherText, i * duBytes, tmp);
-      }
-      baseMulDotG(tmp, tHat, 0, rHat, rHatG, K);
-      nttInverse(tmp, 0);
-      sampleCBD2(sponge, tplSeed, polyE, 0, 2 * K);
-      for (let m = 0; m < N; m++)
-        tmp[m] = tmp[m] + polyE[m] | 0;
-      unpackDecompress1(polyE, msg, 0);
-      for (let m = 0; m < N; m++)
-        tmp[m] = barrettCanon(tmp[m] + polyE[m] | 0);
-      cPackV(cipherText, K * duBytes, tmp);
-      return cipherText;
-    } finally {
-      slab.fill(0);
-    }
-  };
-  const decryptCore = (cipherText, privateKey) => {
-    const slab = new Int32Array(3 * N);
-    const tmp = slab.subarray(0, N);
-    const polyU = slab.subarray(N, 2 * N);
-    const polyS = slab.subarray(2 * N, 3 * N);
-    try {
-      for (let i = 0; i < K; i++) {
-        uDecompU(polyU, cipherText, i * duBytes);
-        nttForward(polyU, 0);
-        unpack12(polyS, 0, privateKey, i * 384);
-        baseMulAccum(tmp, polyS, 0, polyU, 0);
-      }
-      reducePolyForINTT(tmp);
-      nttInverse(tmp, 0);
-      uDecompV(polyU, cipherText, K * duBytes);
-      for (let m = 0; m < N; m++)
-        polyU[m] = barrettCanon(polyU[m] - tmp[m] | 0);
-      const msg = new Uint8Array(msgLen);
-      compressPack1(msg, 0, polyU);
-      return msg;
-    } finally {
-      slab.fill(0);
-    }
-  };
-  const decapsCore = (cipherText, secretKey, tHat, A, rho, pkHash, sponge) => {
-    const z = secretKey.subarray(skLen - 32, skLen);
-    const kr = new Uint8Array(64);
-    const Kbar = new Uint8Array(32);
-    let msg;
-    let cipherText2;
-    try {
-      msg = decryptCore(cipherText, secretKey);
-      hashG64(sponge, msg, pkHash, kr);
-      cipherText2 = encryptCore(tHat, A, rho, msg, kr.subarray(32, 64), sponge);
-      hashJ(sponge, z, cipherText, Kbar);
-      return selectKey(cipherText, cipherText2, kr.subarray(0, 32), Kbar);
-    } finally {
-      cleanBytes(kr, Kbar, msg, cipherText2);
-    }
-  };
-  const kemLengths = Object.freeze({
-    secretKey: skLen,
-    publicKey: pkLen,
-    cipherText: ctLen,
-    seed: seedLen,
-    msg: msgLen,
-    msgRand: msgLen
-  });
-  return Object.freeze({
-    info: Object.freeze({ type: "ml-kem" }),
-    lengths: kemLengths,
-    keygen: (seed) => {
-      const ownSeed = seed === void 0;
-      const s = ownSeed ? randomBytes3(seedLen) : seed;
-      const sponge = newSponge();
-      const seedHash = new Uint8Array(64);
-      const sHatLen = K * N;
-      const sHatGLen = K * 128;
-      const slab = new Int32Array(sHatLen + sHatGLen + 3 * N + 100);
-      const sHat = slab.subarray(0, sHatLen);
-      const sHatG = slab.subarray(sHatLen, sHatLen + sHatGLen);
-      const polyE = slab.subarray(sHatLen + sHatGLen, sHatLen + sHatGLen + N);
-      const polyA = slab.subarray(sHatLen + sHatGLen + N, sHatLen + sHatGLen + 2 * N);
-      const acc = slab.subarray(sHatLen + sHatGLen + 2 * N, sHatLen + sHatGLen + 3 * N);
-      const tplSigma = slab.subarray(sHatLen + sHatGLen + 3 * N, sHatLen + sHatGLen + 3 * N + 50);
-      const tplRho = slab.subarray(sHatLen + sHatGLen + 3 * N + 50);
-      const publicKeyHash = new Uint8Array(32);
-      try {
-        abytesDoc(s, seedLen, "seed");
-        hashG33(sponge, s.subarray(0, 32), K, seedHash);
-        const rho = seedHash.subarray(0, 32);
-        const sigma = seedHash.subarray(32, 64);
-        initTpl32(tplSigma, sigma, 33);
-        initTpl32(tplRho, rho, 41);
-        const publicKey = new Uint8Array(pkLen);
-        const secretKey = new Uint8Array(skLen);
-        for (let i = 0; i < K; i++) {
-          cbd1(sponge, tplSigma, sHat, i * N, i);
-          nttForward(sHat, i * N);
-          const base = i * N;
-          for (let m = 0; m < N; m++)
-            sHat[base + m] = barrettCanon(sHat[base + m]);
-          pack12(secretKey, i * 384, sHat, base);
-        }
-        precomputeBaseMulG(sHat, sHatG, K);
-        for (let i = 0; i < K; i++) {
-          cbd1(sponge, tplSigma, polyE, 0, K + i);
-          nttForward(polyE, 0);
-          acc.fill(0);
-          for (let j = 0; j < K; j++) {
-            sampleNTTFromTpl(sponge, tplRho, polyA, 0, j, i);
-            baseMulAccumG(acc, polyA, sHat, j * N, sHatG, j * 128);
-          }
-          for (let m = 0; m < N; m++)
-            acc[m] = canonModQ(acc[m] + polyE[m] | 0);
-          pack12(publicKey, i * 384, acc, 0);
-        }
-        publicKey.set(rho, dkPkeLen);
-        hashH(sponge, publicKey, publicKeyHash);
-        secretKey.set(publicKey, dkPkeLen);
-        secretKey.set(publicKeyHash, dkPkeLen + pkLen);
-        secretKey.set(s.subarray(32, 64), skLen - 32);
-        return { publicKey, secretKey };
-      } finally {
-        cleanSponge(sponge);
-        cleanBytes(seedHash, slab, publicKeyHash);
-        if (ownSeed)
-          s.fill(0);
-      }
-    },
-    getPublicKey: (secretKey) => {
-      abytesDoc(secretKey, skLen, "secretKey");
-      return Uint8Array.from(secretKey.subarray(dkPkeLen, dkPkeLen + pkLen));
-    },
-    encapsulate: (publicKey, msg) => {
-      const ownMsg = msg === void 0;
-      const m = ownMsg ? randomBytes3(msgLen) : msg;
-      const sponge = newSponge();
-      const kr = new Uint8Array(64);
-      const pkHash = new Uint8Array(32);
-      const tHat = new Int32Array(K * N);
-      try {
-        publicKey = copyBytes2(abytesDoc(publicKey, pkLen, "publicKey"));
-        abytesDoc(m, msgLen, "message");
-        for (let i = 0; i < K; i++)
-          unpack12Checked(tHat, i * N, publicKey, i * 384, "encapsulate");
-        hashH(sponge, publicKey, pkHash);
-        hashG64(sponge, m, pkHash, kr);
-        const cipherText = encryptCore(tHat, null, publicKey.subarray(dkPkeLen), m, kr.subarray(32, 64), sponge);
-        return {
-          cipherText,
-          sharedSecret: copyBytes2(kr.subarray(0, 32))
-        };
-      } finally {
-        cleanSponge(sponge);
-        cleanBytes(kr, pkHash, tHat);
-        if (ownMsg)
-          m.fill(0);
-      }
-    },
-    decapsulate: (cipherText, secretKey) => {
-      abytesDoc(secretKey, skLen, "secretKey");
-      cipherText = copyBytes2(abytesDoc(cipherText, ctLen, "cipherText"));
-      const ek = secretKey.subarray(dkPkeLen, dkPkeLen + pkLen);
-      const storedHash = secretKey.subarray(dkPkeLen + pkLen, skLen - 32);
-      const sponge = newSponge();
-      const ekHash = new Uint8Array(32);
-      const tHat = new Int32Array(K * N);
-      try {
-        hashH(sponge, ek, ekHash);
-        if (!equalBytes(ekHash, storedHash))
-          throw new Error("invalid secretKey: hash check failed");
-        for (let i = 0; i < K; i++)
-          unpack12(tHat, i * N, ek, i * 384);
-        return decapsCore(cipherText, secretKey, tHat, null, ek.subarray(dkPkeLen), storedHash, sponge);
-      } finally {
-        cleanSponge(sponge);
-        cleanBytes(ekHash, tHat);
-      }
-    },
-    /**
-     * Experimental prototype: pre-expand a public key so repeated encapsulate/decapsulate
-     * against the same key skip re-validation, H(ek), t̂ decoding and the K² SampleNTT
-     * XOF expansions of Â. Only public data is cached; see {@link KEMPrepared}.
-     */
-    prepare: (publicKey) => {
-      abytesDoc(publicKey, pkLen, "publicKey");
-      const ek = copyBytes2(publicKey);
-      const tHat = new Int32Array(K * N);
-      for (let i = 0; i < K; i++)
-        unpack12Checked(tHat, i * N, ek, i * 384, "prepare");
-      const publicKeyHash = new Uint8Array(32);
-      const A = new Int32Array(K * K * N);
-      const rho = ek.subarray(dkPkeLen);
-      const prepSponge = newSponge();
-      try {
-        hashH(prepSponge, ek, publicKeyHash);
-        initTpl32(prepSponge.tpl, rho, 41);
-        for (let i = 0; i < K; i++)
-          for (let j = 0; j < K; j++)
-            sampleNTTFromTpl(prepSponge, prepSponge.tpl, A, (i * K + j) * N, i, j);
-      } finally {
-        cleanSponge(prepSponge);
-      }
-      let cleaned = false;
-      return Object.freeze({
-        publicKey: ek,
-        encapsulate: (msg) => {
-          if (cleaned)
-            throw new Error("ML-KEM.encapsulate: prepared key used after clean()");
-          const ownMsg = msg === void 0;
-          const m = ownMsg ? randomBytes3(msgLen) : msg;
-          const sponge = newSponge();
-          const kr = new Uint8Array(64);
-          try {
-            abytesDoc(m, msgLen, "message");
-            hashG64(sponge, m, publicKeyHash, kr);
-            const cipherText = encryptCore(tHat, A, null, m, kr.subarray(32, 64), sponge);
-            return {
-              cipherText,
-              sharedSecret: copyBytes2(kr.subarray(0, 32))
-            };
-          } finally {
-            cleanSponge(sponge);
-            kr.fill(0);
-            if (ownMsg)
-              m.fill(0);
-          }
-        },
-        decapsulate: (cipherText, secretKey) => {
-          if (cleaned)
-            throw new Error("ML-KEM.decapsulate: prepared key used after clean()");
-          abytesDoc(secretKey, skLen, "secretKey");
-          cipherText = copyBytes2(abytesDoc(cipherText, ctLen, "cipherText"));
-          const ekEmbedded = secretKey.subarray(dkPkeLen, dkPkeLen + pkLen);
-          const storedHash = secretKey.subarray(dkPkeLen + pkLen, skLen - 32);
-          if (!equalBytes(ekEmbedded, ek) || !equalBytes(storedHash, publicKeyHash))
-            throw new Error("ML-KEM.decapsulate: secretKey does not match prepared publicKey");
-          const sponge = newSponge();
-          try {
-            return decapsCore(cipherText, secretKey, tHat, A, null, publicKeyHash, sponge);
-          } finally {
-            cleanSponge(sponge);
-          }
-        },
-        clean: () => {
-          if (!cleaned) {
-            cleanBytes(tHat, A);
-            cleaned = true;
-          }
-        }
+      return await blocksClient.logic.functions.call(target, {
+        method: "POST",
+        body
       });
+    } catch (err) {
+      if (err instanceof BlocksFunctionError) {
+        if (err.code === "MFA_STEP_UP_REQUIRED") {
+          throw new MfaRequiredError(err.message);
+        }
+        if (err.code === "FN_WAKING" && attempt < maxAttempts) {
+          onWaking?.("Waking Vault backend\u2026 retrying automatically.");
+          const delayMs = Math.max(1500, (err.retryAfterSeconds ?? 3) * 1e3);
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+      }
+      throw err;
     }
+  }
+  throw new Error("Vault backend did not respond in time.");
+}
+function createVaultFunctionsApi(onWaking) {
+  return {
+    generateSalt() {
+      return callFn("vault/salt/generate", {}, onWaking);
+    },
+    mfaStatus() {
+      return callFn("vault/mfa/status", { action: "status" }, onWaking);
+    },
+    requestMfaChallenge(params) {
+      return callFn("vault/mfa/challenge", { action: "challenge", ...params }, onWaking);
+    },
+    verifyMfaChallenge(params) {
+      return callFn("vault/mfa/verify", { action: "verify", ...params }, onWaking);
+    },
+    listKeys() {
+      return callFn("vault/keys/list", { action: "list" }, onWaking);
+    },
+    generateKeyPair(params) {
+      return callFn("vault/keys/generate", { action: "generate", ...params }, onWaking);
+    },
+    importKeyPair(params) {
+      return callFn("vault/keys/import", { action: "import", ...params }, onWaking);
+    },
+    revokeKeyPair(keyPairId) {
+      return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, onWaking);
+    },
+    exportKeyPair(params) {
+      return callFn("vault/keys/export", { action: "export", ...params }, onWaking);
+    },
+    encrypt(params) {
+      return callFn("vault/encrypt", params, onWaking);
+    },
+    decrypt(params) {
+      return callFn("vault/decrypt", params, onWaking);
+    },
+    listEntries(query = "") {
+      return callFn("vault/entries/list", { action: "list", query }, onWaking);
+    },
+    getEntry(entryId, stepUpToken) {
+      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, onWaking);
+    },
+    deleteEntry(entryId) {
+      return callFn("vault/entries/delete", { action: "delete", entryId }, onWaking);
+    },
+    listFiles(query = "") {
+      return callFn("vault/files/list", { action: "list", query }, onWaking);
+    },
+    uploadEncryptedFile(params) {
+      return callFn("vault/files/upload", { action: "upload", ...params }, onWaking);
+    },
+    downloadFile(vaultFileId, stepUpToken) {
+      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, onWaking);
+    },
+    deleteFile(vaultFileId) {
+      return callFn("vault/files/delete", { action: "delete", vaultFileId }, onWaking);
+    },
+    listAudit() {
+      return callFn("vault/audit/list", {}, onWaking);
+    }
+  };
+}
+
+// src/lib/blocks/auth.ts
+function isOidcCallbackUrl() {
+  const params = new URLSearchParams(window.location.search);
+  return window.location.pathname.endsWith(blocksConfig.redirectPath) || params.has("code") && params.has("state") || params.has("error");
+}
+function isOidcConfigured() {
+  return Boolean(blocksConfig.oidcClientId.trim());
+}
+async function startHostedLogin() {
+  if (!isOidcConfigured()) {
+    throw new Error(
+      "OIDC client ID is not configured yet. Register the public PKCE client with MFA required (see docs/DEPLOYMENT.md) and set oidcClientId."
+    );
+  }
+  await blocksClient.auth.idp.redirectToProvider({
+    clientId: blocksConfig.oidcClientId,
+    redirectUri: getRedirectUri()
   });
 }
-var ml_kem768 = /* @__PURE__ */ (() => createKyber(PARAMS[768], {
-  cPackU: compressPack10,
-  uDecompU: unpackDecompress10,
-  cPackV: compressPack4,
-  uDecompV: unpackDecompress4,
-  cbd1: sampleCBD2
-}))();
-
-// node_modules/@noble/post-quantum/hybrid.js
-var validateKEM = (kem, title) => {
-  const k = aobject3(kem, title);
-  aobject3(k.lengths, `${title}.lengths`);
-  afunction(k.keygen, `${title}.keygen`);
-  afunction(k.getPublicKey, `${title}.getPublicKey`);
-  afunction(k.encapsulate, `${title}.encapsulate`);
-  afunction(k.decapsulate, `${title}.decapsulate`);
-  return k;
-};
-function ecKeygen(curve, allowZeroKey = false) {
-  const c = aobject3(curve, "curve");
-  aobject3(c.lengths, "curve.lengths");
-  afunction(c.keygen, "curve.keygen");
-  afunction(c.getPublicKey, "curve.getPublicKey");
-  abool2(allowZeroKey, "allowZeroKey");
-  const lengths = curve.lengths;
-  let keygen = curve.keygen;
-  if (allowZeroKey) {
-    if (!("getSharedSecret" in curve && "sign" in curve && "verify" in curve))
-      throw new Error("allowZeroKey requires a Weierstrass curve");
-    const wCurve = curve;
-    const Fn = wCurve.Point.Fn;
-    keygen = (seed = randomBytes3(lengths.seed)) => {
-      abytes(seed, lengths.seed, "seed");
-      const seedScalar = Fn.isLE ? bytesToNumberLE(seed) : bytesToNumberBE(seed);
-      const secretKey = Fn.toBytes(Fn.create(seedScalar));
-      return {
-        secretKey,
-        publicKey: curve.getPublicKey(secretKey)
-      };
+async function completeHostedLoginCallback() {
+  const res = await blocksClient.auth.idp.callback(window.location.href);
+  if (res.error) {
+    throw new Error(res.error_description || res.error);
+  }
+  const token = res.access_token || res.accessToken;
+  if (token) {
+    setInMemoryAccessToken(token);
+  }
+  window.history.replaceState({}, document.title, "/");
+}
+async function resolveCurrentSession() {
+  const authenticated = await blocksClient.auth.isAuthenticated();
+  if (!authenticated) {
+    setInMemoryAccessToken(void 0);
+    return null;
+  }
+  try {
+    const me = await blocksClient.iam.me();
+    const userId = String(me.itemId ?? me.userId ?? me.id ?? "");
+    const email = String(me.email ?? "");
+    const displayName = String(me.displayName ?? me.userName ?? me.name ?? email ?? "Vault user");
+    const roles = Array.isArray(me.roles) ? me.roles.map(String) : [];
+    return { userId, displayName, email, roles };
+  } catch {
+    const info = await blocksClient.auth.userInfo();
+    return {
+      userId: String(info.sub ?? ""),
+      displayName: String(info.name ?? info.email ?? "Vault user"),
+      email: String(info.email ?? ""),
+      roles: []
     };
   }
-  return {
-    lengths: { secretKey: lengths.secretKey, publicKey: lengths.publicKey, seed: lengths.seed },
-    keygen: (seed) => {
-      const keys = keygen(seed);
-      const aliasesSeed = seed !== void 0 && keys.secretKey.buffer === seed.buffer;
-      return {
-        secretKey: aliasesSeed ? copyBytes2(keys.secretKey) : keys.secretKey,
-        publicKey: keys.publicKey
-      };
-    },
-    getPublicKey: (secretKey) => curve.getPublicKey(secretKey)
-  };
 }
-function _ecdhKem(curve, allowZeroKey = false) {
-  const kg = ecKeygen(curve, allowZeroKey);
-  if (!curve.getSharedSecret)
-    throw new Error("wrong curve");
-  const hasPrefix = Object.prototype.hasOwnProperty.call(curve.lengths, "publicKeyHasPrefix") && curve.lengths.publicKeyHasPrefix === true;
-  const decapsulate = (cipherText, secretKey) => {
-    const res = curve.getSharedSecret(secretKey, cipherText);
-    return hasPrefix ? res.subarray(1) : res;
-  };
-  return {
-    lengths: { ...kg.lengths, msg: kg.lengths.seed, cipherText: kg.lengths.publicKey },
-    keygen: kg.keygen,
-    getPublicKey: kg.getPublicKey,
-    encapsulate(publicKey, rand = randomBytes3(curve.lengths.seed)) {
-      const seed = copyBytes2(rand);
-      let ek = void 0;
-      try {
-        ek = kg.keygen(seed).secretKey;
-        const sharedSecret = decapsulate(publicKey, ek);
-        const cipherText = curve.getPublicKey(ek);
-        return { sharedSecret, cipherText };
-      } finally {
-        cleanBytes(seed);
-        if (ek)
-          cleanBytes(ek);
-      }
-    },
-    decapsulate
-  };
-}
-function positiveLength(value, title) {
-  const length = anumber(value, title);
-  if (length === 0)
-    throw new RangeError(`"${title}" expected integer greater than 0, got 0`);
-  return length;
-}
-function splitLengths(lst, name) {
-  const coder = splitCoder(name, ...lst.map((i) => {
-    if (typeof i.lengths[name] !== "number")
-      throw new Error("wrong length: " + name);
-    return positiveLength(i.lengths[name], name);
-  }));
-  positiveLength(coder.bytesLen, name);
-  return coder;
-}
-function expandSeedXof(xof) {
-  return (seed, seedLen) => xof(seed, {
-    dkLen: anumber(seedLen, "seedLen")
-  });
-}
-function combineKeys(realSeedLen, expandSeed_, ...ck_) {
-  const expandSeed = expandSeed_;
-  const ck = ck_;
-  const seedCoder = splitLengths(ck, "seed");
-  const pkCoder = splitLengths(ck, "publicKey");
-  const rootSeedLen = positiveLength(realSeedLen === void 0 ? seedCoder.bytesLen : realSeedLen, "realSeedLen");
-  function expandDecapsulationKey(seed) {
-    abytes(seed, rootSeedLen);
-    const expandedRaw = expandSeed(seed, seedCoder.bytesLen);
-    const expandedSeed = expandedRaw.buffer === seed.buffer ? copyBytes2(expandedRaw) : expandedRaw;
-    const expanded = [];
-    const keySecret = [];
-    const secretKey = [];
-    const publicKey = [];
-    let ok = false;
-    try {
-      for (const part of seedCoder.decode(expandedSeed))
-        expanded.push(copyBytes2(part));
-      for (let i = 0; i < ck.length; i++) {
-        const keys = ck[i].keygen(expanded[i]);
-        keySecret.push(keys.secretKey);
-        secretKey.push(copyBytes2(keys.secretKey));
-        publicKey.push(keys.publicKey);
-      }
-      ok = true;
-      return { secretKey, publicKey };
-    } finally {
-      cleanBytes(expandedSeed, expanded, keySecret);
-      if (!ok)
-        cleanBytes(secretKey);
-    }
-  }
-  const keygen = (seed) => {
-    const root = seed === void 0 ? randomBytes3(rootSeedLen) : copyBytes2(seed);
-    let res;
-    try {
-      const { publicKey: pk, secretKey } = expandDecapsulationKey(root);
-      try {
-        res = {
-          secretKey: root,
-          publicKey: pkCoder.encode(pk)
-        };
-      } finally {
-        cleanBytes(pk, secretKey);
-      }
-      return res;
-    } finally {
-      if (!res)
-        cleanBytes(root);
-    }
-  };
-  return {
-    info: { lengths: { seed: rootSeedLen, publicKey: pkCoder.bytesLen, secretKey: rootSeedLen } },
-    // Composite secret keys are root seeds, so public-key derivation reruns key expansion from
-    // that seed instead of decoding a packed child-secret-key structure.
-    getPublicKey: (secretKey) => {
-      abytes(secretKey, rootSeedLen, "secretKey");
-      const keys = keygen(secretKey);
-      cleanBytes(keys.secretKey);
-      return keys.publicKey;
-    },
-    keygen,
-    expandDecapsulationKey,
-    realSeedLen: rootSeedLen
-  };
-}
-function combineKEMS(realSeedLen, realMsgLen, expandSeed, combiner, ...kems) {
-  if (realSeedLen !== void 0)
-    positiveLength(realSeedLen, "realSeedLen");
-  if (realMsgLen !== void 0)
-    positiveLength(realMsgLen, "realMsgLen");
-  if (typeof expandSeed !== "function")
-    throw new TypeError('"expandSeed" expected function, got type=' + typeof expandSeed);
-  if (typeof combiner !== "function")
-    throw new TypeError('"combiner" expected function, got type=' + typeof combiner);
-  const rawCombiner = combiner;
-  const rawKems = kems;
-  if (rawKems.length === 0)
-    throw new RangeError("combineKEMS requires at least one KEM");
-  for (let i = 0; i < rawKems.length; i++)
-    validateKEM(rawKems[i], `kems[${i}]`);
-  const keys = combineKeys(realSeedLen, expandSeed, ...rawKems);
-  const ctCoder = splitLengths(rawKems, "cipherText");
-  const pkCoder = splitLengths(rawKems, "publicKey");
-  const msgCoder = splitLengths(rawKems, "msg");
-  const sharedSecretLen = positiveLength(realMsgLen === void 0 ? msgCoder.bytesLen : realMsgLen, "realMsgLen");
-  const lengths = Object.freeze({
-    ...keys.info.lengths,
-    msg: sharedSecretLen,
-    msgRand: msgCoder.bytesLen,
-    cipherText: ctCoder.bytesLen
-  });
-  const combine = (publicKeys, cipherTexts, sharedSecrets) => {
-    const combined = rawCombiner(publicKeys, cipherTexts, sharedSecrets);
-    try {
-      return copyBytes2(abytes(combined, sharedSecretLen, "sharedSecret"));
-    } catch (error) {
-      if (isBytes(combined)) {
-        const overlaps = (value) => combined.buffer === value.buffer && combined.byteOffset < value.byteOffset + value.byteLength && value.byteOffset < combined.byteOffset + combined.byteLength;
-        const aliasesPublicInput = publicKeys.some(overlaps) || cipherTexts.some(overlaps);
-        if (!aliasesPublicInput)
-          cleanBytes(combined);
-      }
-      throw error;
-    }
-  };
-  return Object.freeze({
-    lengths,
-    getPublicKey: keys.getPublicKey,
-    keygen: keys.keygen,
-    encapsulate(pk, randomness = randomBytes3(msgCoder.bytesLen)) {
-      const pks = pkCoder.decode(pk);
-      const rand = msgCoder.decode(randomness);
-      const sharedSecret = [];
-      const cipherText = [];
-      try {
-        for (let i = 0; i < rawKems.length; i++) {
-          const enc = rawKems[i].encapsulate(pks[i], rand[i]);
-          sharedSecret.push(enc.sharedSecret);
-          cipherText.push(enc.cipherText);
-        }
-        const encodedCipherText = ctCoder.encode(cipherText);
-        return {
-          // Detach the combiner result before cleanup: a caller-provided combiner may alias one of
-          // the child sharedSecret buffers, and those child buffers are zeroized immediately below.
-          sharedSecret: combine(pks, cipherText, sharedSecret),
-          cipherText: encodedCipherText
-        };
-      } finally {
-        cleanBytes(sharedSecret, cipherText);
-      }
-    },
-    decapsulate(ct, seed) {
-      const cts = ctCoder.decode(ct);
-      const { publicKey, secretKey } = keys.expandDecapsulationKey(seed);
-      const sharedSecret = [];
-      try {
-        for (let i = 0; i < rawKems.length; i++)
-          sharedSecret.push(rawKems[i].decapsulate(cts[i], secretKey[i]));
-        return combine(publicKey, cts, sharedSecret);
-      } finally {
-        cleanBytes(secretKey, sharedSecret);
-      }
-    }
-  });
-}
-var x25519kem = /* @__PURE__ */ _ecdhKem(x25519);
-var ml_kem768_x25519 = /* @__PURE__ */ (() => combineKEMS(
-  32,
-  32,
-  expandSeedXof(shake256),
-  // Awesome label, so much escaping hell in a single line.
-  (pk, ct, ss) => sha3_256(concatBytes2(ss[0], ss[1], ct[1], pk[1], asciiToBytes("\\.//^\\"))),
-  ml_kem768,
-  x25519kem
-))();
-
-// src/pqc.ts
-var encoder2 = new TextEncoder();
-var MAGIC_VLTQ = encoder2.encode("VLTQ");
-var HKDF_INFO = encoder2.encode("VLTQ-v1-MLKEM768-X25519-AES256GCM");
-var VLTQ_VERSION = 1;
-var VLTQ_SUITE_ID = 1;
-var VLTQ_SUITE_NAME = "ml_kem768_x25519";
-var XWING_PUBLIC_KEY_LEN = 1216;
-var XWING_SECRET_KEY_LEN = 32;
-var XWING_CIPHERTEXT_LEN = 1120;
-var PUB_FORMAT = "VLTQ-PUB";
-var KEY_FORMAT = "VLTQ-KEY";
-var PREFIX_LEN = 4 + 1 + 1 + 2;
-var IV_LEN = 12;
-var TAG_LEN = 16;
-var MIN_VLT2_LEN = 4 + 12 + 16;
-var HEADER_LEN = PREFIX_LEN + XWING_CIPHERTEXT_LEN + IV_LEN;
-var MIN_VLTQ_LEN = HEADER_LEN + MIN_VLT2_LEN + TAG_LEN;
-function toBytes(input2) {
-  const out = new Uint8Array(new ArrayBuffer(input2.byteLength));
-  out.set(input2);
-  return out;
-}
-function generatePqcKeyPair() {
-  const kp = ml_kem768_x25519.keygen();
-  return {
-    publicKey: toBytes(kp.publicKey),
-    secretKey: toBytes(kp.secretKey)
-  };
-}
-function serializePublicKey(publicKey) {
-  if (publicKey.length !== XWING_PUBLIC_KEY_LEN) {
-    throw new Error(`Invalid PQC public key length (expected ${XWING_PUBLIC_KEY_LEN} bytes).`);
-  }
-  return JSON.stringify(
-    {
-      format: PUB_FORMAT,
-      version: VLTQ_VERSION,
-      suite: VLTQ_SUITE_NAME,
-      publicKey: toBase64(publicKey)
-    },
-    null,
-    2
-  );
-}
-function serializeSecretKey(secretKey) {
-  if (secretKey.length !== XWING_SECRET_KEY_LEN) {
-    throw new Error(`Invalid PQC private key length (expected ${XWING_SECRET_KEY_LEN} bytes).`);
-  }
-  return JSON.stringify(
-    {
-      format: KEY_FORMAT,
-      version: VLTQ_VERSION,
-      suite: VLTQ_SUITE_NAME,
-      secretKey: toBase64(secretKey)
-    },
-    null,
-    2
-  );
-}
-function parsePublicKeyJson(text) {
-  let parsed;
+async function signOut() {
   try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("PQC public key file is not valid JSON.");
+    await blocksClient.auth.logout({});
+  } finally {
+    setInMemoryAccessToken(void 0);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid PQC public key file format.");
-  }
-  const obj = parsed;
-  if (obj.format === KEY_FORMAT) {
-    throw new Error("That is a PQC private key file. Load the public key file (.pub.json) here.");
-  }
-  if (obj.format !== PUB_FORMAT || obj.version !== VLTQ_VERSION || obj.suite !== VLTQ_SUITE_NAME) {
-    throw new Error("Unsupported or invalid PQC public key file.");
-  }
-  if (typeof obj.publicKey !== "string") {
-    throw new Error("PQC public key file is missing key data.");
-  }
-  const bytes = fromBase64(obj.publicKey);
-  if (bytes.length !== XWING_PUBLIC_KEY_LEN) {
-    throw new Error(`Invalid PQC public key length (expected ${XWING_PUBLIC_KEY_LEN} bytes).`);
-  }
-  return bytes;
-}
-function parseSecretKeyJson(text) {
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("PQC private key file is not valid JSON.");
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid PQC private key file format.");
-  }
-  const obj = parsed;
-  if (obj.format === PUB_FORMAT) {
-    throw new Error("That is a PQC public key file. Load the private key file (.key.json) here.");
-  }
-  if (obj.format !== KEY_FORMAT || obj.version !== VLTQ_VERSION || obj.suite !== VLTQ_SUITE_NAME) {
-    throw new Error("Unsupported or invalid PQC private key file.");
-  }
-  if (typeof obj.secretKey !== "string") {
-    throw new Error("PQC private key file is missing key data.");
-  }
-  const bytes = fromBase64(obj.secretKey);
-  if (bytes.length !== XWING_SECRET_KEY_LEN) {
-    throw new Error(`Invalid PQC private key length (expected ${XWING_SECRET_KEY_LEN} bytes).`);
-  }
-  return bytes;
-}
-function isVltQ(payload) {
-  return payload.length >= MIN_VLTQ_LEN && MAGIC_VLTQ.every((b, i) => payload[i] === b);
-}
-async function deriveOuterKey(sharedSecret, iv) {
-  const ikm = await crypto.subtle.importKey(
-    "raw",
-    toBytes(sharedSecret),
-    "HKDF",
-    false,
-    ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: iv, info: HKDF_INFO },
-    ikm,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
-}
-async function wrapWithPqc(innerVlt2, publicKey) {
-  if (!isVlt2(innerVlt2)) {
-    throw new Error("Outer PQC layer only wraps a valid VLT2 encrypted payload.");
-  }
-  if (publicKey.length !== XWING_PUBLIC_KEY_LEN) {
-    throw new Error(`Invalid PQC public key length (expected ${XWING_PUBLIC_KEY_LEN} bytes).`);
-  }
-  const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(publicKey);
-  if (cipherText.length !== XWING_CIPHERTEXT_LEN) {
-    throw new Error("Unexpected hybrid KEM ciphertext length.");
-  }
-  const header = new Uint8Array(new ArrayBuffer(HEADER_LEN));
-  header.set(MAGIC_VLTQ, 0);
-  header[4] = VLTQ_VERSION;
-  header[5] = VLTQ_SUITE_ID;
-  header[6] = cipherText.length >> 8 & 255;
-  header[7] = cipherText.length & 255;
-  header.set(cipherText, PREFIX_LEN);
-  const iv = new Uint8Array(new ArrayBuffer(IV_LEN));
-  crypto.getRandomValues(iv);
-  header.set(iv, PREFIX_LEN + XWING_CIPHERTEXT_LEN);
-  const outerKey = await deriveOuterKey(sharedSecret, iv);
-  const body = new Uint8Array(
-    await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: header },
-      outerKey,
-      innerVlt2
-    )
-  );
-  const out = new Uint8Array(new ArrayBuffer(header.length + body.length));
-  out.set(header, 0);
-  out.set(body, header.length);
-  return out;
-}
-async function unwrapWithPqc(payload, secretKey) {
-  if (!isVltQ(payload)) {
-    throw new Error("This is not a VLTQ post-quantum wrapped payload.");
-  }
-  if (secretKey.length !== XWING_SECRET_KEY_LEN) {
-    throw new Error(`Invalid PQC private key length (expected ${XWING_SECRET_KEY_LEN} bytes).`);
-  }
-  const version = payload[4];
-  const suite = payload[5];
-  const kemCtLen = payload[6] << 8 | payload[7];
-  if (version !== VLTQ_VERSION || suite !== VLTQ_SUITE_ID || kemCtLen !== XWING_CIPHERTEXT_LEN) {
-    throw new Error("Unsupported VLTQ version or cipher suite.");
-  }
-  const header = payload.slice(0, HEADER_LEN);
-  const kemCt = header.slice(PREFIX_LEN, PREFIX_LEN + XWING_CIPHERTEXT_LEN);
-  const iv = header.slice(PREFIX_LEN + XWING_CIPHERTEXT_LEN, HEADER_LEN);
-  let inner;
-  try {
-    const sharedSecret = ml_kem768_x25519.decapsulate(kemCt, secretKey);
-    const outerKey = await deriveOuterKey(sharedSecret, iv);
-    inner = new Uint8Array(
-      await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header },
-        outerKey,
-        payload.slice(HEADER_LEN)
-      )
-    );
-  } catch {
-    throw new Error("Wrong PQC private key, or the outer VLTQ data was altered.");
-  }
-  if (!isVlt2(inner)) {
-    throw new Error("Unwrapped PQC payload did not contain a valid inner VLT2 ciphertext.");
-  }
-  return inner;
-}
-async function encryptVltQ(data, password2, salt, publicKey) {
-  const innerVlt2 = await encrypt(data, password2, salt);
-  return wrapWithPqc(innerVlt2, publicKey);
-}
-async function decryptVltQ(payload, password2, salt, secretKey) {
-  if (!isVltQ(payload)) {
-    throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
-  }
-  const innerVlt2 = await unwrapWithPqc(payload, secretKey);
-  return decrypt(innerVlt2, password2, salt);
-}
-
-// src/zip.ts
-var encoder3 = new TextEncoder();
-var CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) {
-      c = (c & 1) !== 0 ? 3988292384 ^ c >>> 1 : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-function crc32(bytes) {
-  let crc = 4294967295;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
-  }
-  return (crc ^ 4294967295) >>> 0;
-}
-function dosDateTime(date) {
-  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  const hours = date.getHours();
-  const minutes = date.getMinutes();
-  const seconds = Math.floor(date.getSeconds() / 2);
-  return {
-    dosTime: hours << 11 | minutes << 5 | seconds,
-    dosDate: year - 1980 << 9 | month << 5 | day
-  };
-}
-function createZip(entries, date = /* @__PURE__ */ new Date()) {
-  if (entries.length === 0) {
-    throw new Error("ZIP archive must contain at least one file.");
-  }
-  const { dosTime, dosDate } = dosDateTime(date);
-  const prepared = entries.map((entry) => {
-    if (!entry.name || entry.name.startsWith("/") || entry.name.includes("..")) {
-      throw new Error(`Invalid ZIP entry name: "${entry.name}".`);
-    }
-    const nameBytes = encoder3.encode(entry.name);
-    const dataBytes = typeof entry.data === "string" ? encoder3.encode(entry.data) : entry.data;
-    const crc = crc32(dataBytes);
-    return { nameBytes, dataBytes, crc, offset: 0 };
-  });
-  let localTotal = 0;
-  let cdTotal = 0;
-  for (const item of prepared) {
-    item.offset = localTotal;
-    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
-    cdTotal += 46 + item.nameBytes.length;
-  }
-  const totalSize = localTotal + cdTotal + 22;
-  const out = new Uint8Array(new ArrayBuffer(totalSize));
-  const view = new DataView(out.buffer);
-  let pos = 0;
-  for (const item of prepared) {
-    view.setUint32(pos, 67324752, true);
-    view.setUint16(pos + 4, 20, true);
-    view.setUint16(pos + 6, 2048, true);
-    view.setUint16(pos + 8, 0, true);
-    view.setUint16(pos + 10, dosTime, true);
-    view.setUint16(pos + 12, dosDate, true);
-    view.setUint32(pos + 14, item.crc, true);
-    view.setUint32(pos + 18, item.dataBytes.length, true);
-    view.setUint32(pos + 22, item.dataBytes.length, true);
-    view.setUint16(pos + 26, item.nameBytes.length, true);
-    view.setUint16(pos + 28, 0, true);
-    pos += 30;
-    out.set(item.nameBytes, pos);
-    pos += item.nameBytes.length;
-    out.set(item.dataBytes, pos);
-    pos += item.dataBytes.length;
-  }
-  const cdOffset = pos;
-  for (const item of prepared) {
-    view.setUint32(pos, 33639248, true);
-    view.setUint16(pos + 4, 20, true);
-    view.setUint16(pos + 6, 20, true);
-    view.setUint16(pos + 8, 2048, true);
-    view.setUint16(pos + 10, 0, true);
-    view.setUint16(pos + 12, dosTime, true);
-    view.setUint16(pos + 14, dosDate, true);
-    view.setUint32(pos + 16, item.crc, true);
-    view.setUint32(pos + 20, item.dataBytes.length, true);
-    view.setUint32(pos + 24, item.dataBytes.length, true);
-    view.setUint16(pos + 28, item.nameBytes.length, true);
-    view.setUint16(pos + 30, 0, true);
-    view.setUint16(pos + 32, 0, true);
-    view.setUint16(pos + 34, 0, true);
-    view.setUint16(pos + 36, 0, true);
-    view.setUint32(pos + 38, 0, true);
-    view.setUint32(pos + 42, item.offset, true);
-    pos += 46;
-    out.set(item.nameBytes, pos);
-    pos += item.nameBytes.length;
-  }
-  view.setUint32(pos, 101010256, true);
-  view.setUint16(pos + 4, 0, true);
-  view.setUint16(pos + 6, 0, true);
-  view.setUint16(pos + 8, prepared.length, true);
-  view.setUint16(pos + 10, prepared.length, true);
-  view.setUint32(pos + 12, cdTotal, true);
-  view.setUint32(pos + 16, cdOffset, true);
-  view.setUint16(pos + 20, 0, true);
-  return out;
 }
 
 // src/app.ts
 var $ = (id) => document.getElementById(id);
+var MAX_FILE_BYTES = 5 * 1024 * 1024;
 var loginView = $("login-view");
-var changePwView = $("change-pw-view");
 var appView = $("app-view");
-var loginForm = $("login-form");
-var loginUsername = $("login-username");
-var loginPassword = $("login-password");
-var loginSubmit = $("login-submit");
+var ssoLoginBtn = $("sso-login-btn");
 var loginStatus = $("login-status");
-var forcePwForm = $("force-pw-form");
-var forceCurrentPw = $("force-current-pw");
-var forceNewPw = $("force-new-pw");
-var forceConfirmPw = $("force-confirm-pw");
-var forcePwSubmit = $("force-pw-submit");
-var forcePwStatus = $("force-pw-status");
-var forceLogoutBtn = $("force-logout");
 var signedInUser = $("signed-in-user");
-var logoutBtn = $("logout");
-var password = $("password");
-var saltInput = $("salt");
-var saltCount = $("salt-count");
-var genSaltBtn = $("gen-salt");
-var genPqcKeysBtn = $("gen-pqc-keys");
-var pqcPubFile = $("pqc-pub-file");
-var pqcKeyFile = $("pqc-key-file");
-var pqcPubBadge = $("pqc-pub-badge");
-var pqcKeyBadge = $("pqc-key-badge");
-var pqcStatus = $("pqc-status");
-var input = $("input");
-var output = $("output");
-var copyOutputBtn = $("copy-output");
-var file = $("file");
-var labelInput = $("label");
-var saveBtn = $("save");
-var status = $("status");
-var searchInput = $("search");
-var refreshBtn = $("refresh");
-var dbStatus = $("db-status");
-var savedList = $("saved-list");
-var savedTabCount = $("saved-tab-count");
-var segWorkspace = document.getElementById("seg-workspace");
+var logoutBtn = $("logout-btn");
 var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
 var tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
-var buttons = [$("enc"), $("dec")];
-var dbLocation = $("db-location");
-var dbSize = $("db-size");
-var dbPathControls = $("db-path-controls");
-var dbPathForm = $("db-path-form");
-var dbPathInput = $("db-path-input");
-var dbCopyCurrent = $("db-copy-current");
-var dbPathApplyBtn = $("db-path-apply");
-var exportDbBtn = $("export-db");
-var importDbBtn = $("import-db");
-var importDbFile = $("import-db-file");
-var settingsStatus = $("settings-status");
-var settingsPwForm = $("settings-pw-form");
-var settingsCurrentPw = $("settings-current-pw");
-var settingsNewPw = $("settings-new-pw");
-var settingsConfirmPw = $("settings-confirm-pw");
-var settingsPwSubmit = $("settings-pw-submit");
-var settingsPwStatus = $("settings-pw-status");
-var MAX_FILE = 100 * 1024 * 1024;
-var MIN_LOGIN_PW = 12;
-var lastEncryptedPayload = null;
-var pqcPublicKey = null;
-var pqcSecretKey = null;
-var searchTimer;
-var api = new VaultApi(() => {
-  showLogin("Your session expired. Sign in again.");
-});
-function activateTab(tabId, focusTab = false) {
+var keysTabCount = $("keys-tab-count");
+var storageTabCount = $("storage-tab-count");
+var passwordInput = $("password");
+var saltInput = $("salt");
+var saltCount = $("salt-count");
+var genSaltBtn = $("gen-salt-btn");
+var vaultKeySelect = $("vault-key-select");
+var vaultKeyPassphrase = $("vault-key-passphrase");
+var externalPubFile = $("external-pub-file");
+var externalKeyFile = $("external-key-file");
+var pqcStatus = $("pqc-status");
+var activeTargetBanner = $("active-target-banner");
+var inputText = $("input");
+var fileInput = $("file");
+var saveLabelInput = $("save-label");
+var saveFileStorage = $("save-file-storage");
+var encBtn = $("enc-btn");
+var decBtn = $("dec-btn");
+var clearBtn = $("clear-btn");
+var statusEl = $("status");
+var outputText = $("output");
+var copyOutputBtn = $("copy-output-btn");
+var segWorkspace = document.getElementById("seg-workspace");
+var keyGenForm = $("key-gen-form");
+var keyLabelInput = $("key-label");
+var keyPassphraseInput = $("key-passphrase");
+var keyGenBtn = $("key-gen-btn");
+var importPubFile = $("import-pub-file");
+var importKeyFile = $("import-key-file");
+var keyImportBtn = $("key-import-btn");
+var keysRefreshBtn = $("keys-refresh-btn");
+var keysStatus = $("keys-status");
+var keysList = $("keys-list");
+var filesSearch = $("files-search");
+var filesUploadTrigger = $("files-upload-trigger");
+var filesUploadInput = $("files-upload-input");
+var filesRefreshBtn = $("files-refresh-btn");
+var filesStatus = $("files-status");
+var filesList = $("files-list");
+var entriesSearch = $("entries-search");
+var entriesRefreshBtn = $("entries-refresh-btn");
+var entriesStatus = $("entries-status");
+var entriesList = $("entries-list");
+var totpSetupBtn = $("totp-setup-btn");
+var mfaUseTotpBtn = $("mfa-use-totp-btn");
+var mfaUseEmailBtn = $("mfa-use-email-btn");
+var totpSetupOutput = $("totp-setup-output");
+var totpVerifyCode = $("totp-verify-code");
+var totpVerifyBtn = $("totp-verify-btn");
+var mfaStatus = $("mfa-status");
+var backupCountBtn = $("backup-count-btn");
+var backupGenBtn = $("backup-gen-btn");
+var backupCodesOutput = $("backup-codes-output");
+var backupStatus = $("backup-status");
+var auditRefreshBtn = $("audit-refresh-btn");
+var auditStatus = $("audit-status");
+var auditTbody = $("audit-tbody");
+var mfaModal = document.getElementById("mfa-modal");
+var mfaModalDesc = $("mfa-modal-desc");
+var mfaModalMethod = $("mfa-modal-method");
+var mfaSendBtn = $("mfa-send-btn");
+var mfaModalCode = $("mfa-modal-code");
+var mfaModalStatus = $("mfa-modal-status");
+var mfaConfirmBtn = $("mfa-confirm-btn");
+var mfaCancelBtn = $("mfa-cancel-btn");
+var loadedExternalPubJson = "";
+var loadedExternalKeyJson = "";
+var selectedDecryptTarget = null;
+var cachedKeys = [];
+var cachedEntriesCount = 0;
+var cachedFilesCount = 0;
+var activeChallengeId = "";
+var pendingMfaResolve = null;
+var pendingMfaContext = null;
+function setStatus(el, message, tone = "info") {
+  el.textContent = message;
+  if (message) el.dataset.tone = tone;
+  else delete el.dataset.tone;
+}
+var api = createVaultFunctionsApi((msg) => setStatus(statusEl, msg, "info"));
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(binary);
+}
+function base64ToBytes(b64) {
+  const bin = atob(b64.replace(/\s+/g, ""));
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function downloadBlob(data, fileName, type = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: fileName });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1e3);
+}
+function formatDate(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+function updateSaltCount() {
+  saltCount.textContent = `${saltInput.value.length}/12`;
+  saltCount.dataset.ready = saltInput.value.length === 12 ? "true" : "false";
+}
+function updateStorageCount() {
+  storageTabCount.textContent = String(cachedEntriesCount + cachedFilesCount);
+}
+function activateTab(tabId, focus = false) {
   for (const btn of tabButtons) {
     const active = btn.id === tabId;
     btn.setAttribute("aria-selected", active ? "true" : "false");
     btn.tabIndex = active ? 0 : -1;
-    if (active && focusTab) btn.focus();
+    if (active && focus) btn.focus();
   }
   for (const panel of tabPanels) {
-    const controlledBy = panel.getAttribute("aria-labelledby");
-    panel.hidden = controlledBy !== tabId;
+    panel.hidden = panel.getAttribute("aria-labelledby") !== tabId;
   }
 }
 for (const btn of tabButtons) {
@@ -4549,578 +2294,781 @@ for (const btn of tabButtons) {
     }
   };
 }
-function setStatus(el, message, tone = "info") {
-  el.textContent = message;
-  if (message) {
-    el.dataset.tone = tone;
-  } else {
-    delete el.dataset.tone;
-  }
-}
-function updateSaltCount() {
-  saltCount.textContent = `${saltInput.value.length}/${SALT_LENGTH}`;
-  saltCount.dataset.ready = saltInput.value.length === SALT_LENGTH ? "true" : "false";
-}
-function formatDate(iso) {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
-}
-function formatBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-function download(data, name, type = "application/octet-stream") {
-  const url = URL.createObjectURL(new Blob([data], { type }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1e3);
-}
-function updatePqcStatus(message, tone = "info") {
-  pqcPubBadge.dataset.loaded = pqcPublicKey ? "true" : "false";
-  pqcPubBadge.textContent = pqcPublicKey ? "Public key ready" : "Public key missing";
-  pqcKeyBadge.dataset.loaded = pqcSecretKey ? "true" : "false";
-  pqcKeyBadge.textContent = pqcSecretKey ? "Private key ready" : "Private key missing";
-  if (message) {
-    setStatus(pqcStatus, message, tone);
+function setDecryptTarget(target) {
+  selectedDecryptTarget = target;
+  if (!target) {
+    activeTargetBanner.hidden = true;
+    activeTargetBanner.textContent = "";
     return;
   }
-  const bothMissing = !pqcPublicKey && !pqcSecretKey;
-  const bothReady = Boolean(pqcPublicKey && pqcSecretKey);
-  const autoTone = bothReady ? "success" : bothMissing ? "warning" : "info";
-  const pubState = pqcPublicKey ? "Public key loaded" : "No public key";
-  const keyState = pqcSecretKey ? "Private key loaded" : "No private key";
-  setStatus(pqcStatus, `${pubState} \xB7 ${keyState}. Keys stay strictly on this device and are never stored in SQLite.`, autoTone);
+  activeTargetBanner.hidden = false;
+  setStatus(
+    activeTargetBanner,
+    `Selected stored ${target.type}: "${target.label}". Enter password & 12-char salt, then click Decrypt (MFA step-up required).`,
+    "warning"
+  );
 }
-function clearVaultFields() {
-  password.value = saltInput.value = labelInput.value = input.value = output.value = file.value = "";
-  pqcPubFile.value = pqcKeyFile.value = "";
-  pqcPublicKey = null;
-  pqcSecretKey = null;
-  lastEncryptedPayload = null;
-  saveBtn.disabled = true;
-  copyOutputBtn.disabled = true;
-  updateSaltCount();
-  updatePqcStatus("Keys stay strictly on this device and are never sent to the server or saved in SQLite.", "info");
-  setStatus(status, "");
+function requestMfaStepUp(purpose, resourceId, description) {
+  return new Promise((resolve) => {
+    pendingMfaResolve = resolve;
+    pendingMfaContext = { purpose, resourceId, description };
+    activeChallengeId = "";
+    mfaModalDesc.textContent = description;
+    mfaModalCode.value = "";
+    mfaConfirmBtn.disabled = true;
+    setStatus(mfaModalStatus, "Choose Email OTP or TOTP and send a challenge.", "info");
+    mfaModal.showModal();
+  });
 }
-function showLogin(message = "", tone = "warning") {
-  loginView.hidden = false;
-  changePwView.hidden = true;
-  appView.hidden = true;
-  loginPassword.value = "";
-  forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
-  clearVaultFields();
-  savedList.replaceChildren();
-  setStatus(loginStatus, message, tone);
-  if (!loginUsername.value) loginUsername.focus();
-  else loginPassword.focus();
+function closeMfaModal(token) {
+  if (mfaModal.open) mfaModal.close();
+  const resolver = pendingMfaResolve;
+  pendingMfaResolve = null;
+  pendingMfaContext = null;
+  activeChallengeId = "";
+  resolver?.(token);
 }
-function showForcePasswordChange(username) {
-  loginView.hidden = true;
-  changePwView.hidden = false;
-  appView.hidden = true;
-  signedInUser.textContent = username;
-  forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
-  setStatus(forcePwStatus, "Temporary password active. Set a new password before continuing.", "warning");
-  forceCurrentPw.focus();
-}
-function applyDbInfo(info) {
-  dbLocation.textContent = info.dbPath;
-  if (info.fileSizeBytes === null) {
-    const count = info.recordCount ?? 0;
-    dbSize.textContent = count === 1 ? "1 record" : `${count} records`;
-  } else {
-    dbSize.textContent = info.exists ? formatBytes(info.fileSizeBytes) : "New file";
-  }
-  const canChange = info.canChangePath !== false;
-  dbPathControls.hidden = !canChange;
-  dbPathInput.required = canChange;
-  if (canChange) {
-    dbPathInput.value = info.dbPath;
-  }
-}
-async function showApp(username) {
-  loginView.hidden = true;
-  changePwView.hidden = true;
-  appView.hidden = false;
-  signedInUser.textContent = username;
-  setStatus(settingsStatus, "");
-  setStatus(settingsPwStatus, "");
-  activateTab("tab-crypto");
-  await Promise.all([loadSettings(), refreshSavedList()]);
-}
-function handleApiError(err, target) {
-  if (err instanceof ApiError && err.code === "password_change_required") {
-    showForcePasswordChange(signedInUser.textContent || "admin");
-    return;
-  }
-  setStatus(target, err instanceof Error ? err.message : "Request failed.", "error");
-}
-async function loadSettings() {
+mfaSendBtn.onclick = async () => {
+  if (!pendingMfaContext) return;
+  mfaSendBtn.disabled = true;
+  setStatus(mfaModalStatus, "Requesting server-verified MFA challenge\u2026", "info");
   try {
-    const info = await api.getSettings();
-    applyDbInfo(info);
+    const res = await api.requestMfaChallenge({
+      purpose: pendingMfaContext.purpose,
+      resourceId: pendingMfaContext.resourceId,
+      mfaType: Number(mfaModalMethod.value)
+    });
+    activeChallengeId = res.challengeId;
+    mfaConfirmBtn.disabled = false;
+    setStatus(
+      mfaModalStatus,
+      `Challenge issued (expires ${formatDate(res.expiresAt)}). Enter your verification code.`,
+      "success"
+    );
+    mfaModalCode.focus();
   } catch (err) {
-    dbLocation.textContent = "Unavailable";
-    handleApiError(err, settingsStatus);
+    setStatus(mfaModalStatus, err instanceof Error ? err.message : "Could not send MFA challenge.", "error");
+  } finally {
+    mfaSendBtn.disabled = false;
   }
-}
-function renderSavedList(items) {
-  savedList.replaceChildren();
-  if (items.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "saved-empty";
-    empty.textContent = searchInput.value.trim() ? "No saved encryptions match that label." : "No saved encryptions yet.";
-    savedList.appendChild(empty);
+};
+mfaConfirmBtn.onclick = async () => {
+  if (!activeChallengeId) return;
+  const code = mfaModalCode.value.trim();
+  if (!code) {
+    setStatus(mfaModalStatus, "Enter the MFA verification code.", "error");
     return;
   }
-  for (const item of items) {
+  mfaConfirmBtn.disabled = true;
+  setStatus(mfaModalStatus, "Verifying code with Blocks IAM\u2026", "info");
+  try {
+    const res = await api.verifyMfaChallenge({
+      challengeId: activeChallengeId,
+      verificationCode: code
+    });
+    closeMfaModal(res.stepUpToken);
+  } catch (err) {
+    mfaConfirmBtn.disabled = false;
+    setStatus(mfaModalStatus, err instanceof Error ? err.message : "MFA verification failed.", "error");
+  }
+};
+mfaCancelBtn.onclick = () => closeMfaModal(null);
+function renderKeySelect(items) {
+  const prev = vaultKeySelect.value;
+  vaultKeySelect.replaceChildren();
+  const extOpt = document.createElement("option");
+  extOpt.value = "";
+  extOpt.textContent = "Use external key file instead\u2026";
+  vaultKeySelect.appendChild(extOpt);
+  for (const kp of items) {
+    const opt = document.createElement("option");
+    opt.value = kp.id;
+    const tag = kp.status === "revoked" ? " [revoked]" : kp.hasPassphraseLayer ? " [passphrase]" : "";
+    opt.textContent = `${kp.label} (${kp.keyFingerprint.slice(0, 10)}\u2026)${tag}`;
+    vaultKeySelect.appendChild(opt);
+  }
+  if (prev && items.some((k) => k.id === prev)) {
+    vaultKeySelect.value = prev;
+  }
+}
+function renderKeysList(items) {
+  keysList.replaceChildren();
+  keysTabCount.textContent = String(items.length);
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No PQC keypairs stored yet. Generate or import one above.";
+    keysList.appendChild(li);
+    return;
+  }
+  for (const kp of items) {
     const li = document.createElement("li");
     li.className = "saved-item";
     const meta = document.createElement("div");
     meta.className = "saved-meta";
     const title = document.createElement("span");
     title.className = "saved-label";
-    title.textContent = item.label;
-    const time = document.createElement("time");
-    time.className = "saved-date";
-    time.dateTime = item.encrypted_at;
-    time.title = item.encrypted_at;
-    time.textContent = `Encrypted ${formatDate(item.encrypted_at)}`;
-    meta.append(title, time);
+    title.textContent = `${kp.label} `;
+    const statusPill = document.createElement("span");
+    statusPill.className = "mini-pill";
+    statusPill.dataset.tone = kp.status === "active" ? "ok" : "warn";
+    statusPill.textContent = kp.status;
+    title.appendChild(statusPill);
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `FP ${kp.keyFingerprint.slice(0, 16)}\u2026 \xB7 ${kp.suite} \xB7 ${kp.hasPassphraseLayer ? "Passphrase + KEK" : "Server KEK"}`;
+    meta.append(title, sub);
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const pubBtn = document.createElement("button");
+    pubBtn.type = "button";
+    pubBtn.className = "plain small";
+    pubBtn.textContent = "Public .json";
+    pubBtn.onclick = () => downloadBlob(kp.publicKeyJson, `${kp.label.replace(/[^A-Za-z0-9._-]/g, "_")}.pub.json`, "application/json");
+    const expBtn = document.createElement("button");
+    expBtn.type = "button";
+    expBtn.className = "small";
+    expBtn.textContent = "Export .zip (MFA)";
+    expBtn.onclick = () => void handleExportKey(kp);
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "danger small";
+    revokeBtn.textContent = kp.status === "revoked" ? "Revoked" : "Revoke";
+    revokeBtn.disabled = kp.status === "revoked";
+    revokeBtn.onclick = () => void handleRevokeKey(kp);
+    actions.append(pubBtn, expBtn, revokeBtn);
+    li.append(meta, actions);
+    keysList.appendChild(li);
+  }
+}
+async function refreshKeys() {
+  try {
+    const res = await api.listKeys();
+    cachedKeys = res.items;
+    renderKeySelect(res.items);
+    renderKeysList(res.items);
+  } catch (err) {
+    setStatus(keysStatus, err instanceof Error ? err.message : "Could not load keypairs.", "error");
+  }
+}
+async function handleExportKey(kp) {
+  const token = await requestMfaStepUp(
+    "key_export",
+    kp.id,
+    `Export keypair "${kp.label}" (.zip containing private key).`
+  );
+  if (!token) return;
+  const passphrase = kp.hasPassphraseLayer ? vaultKeyPassphrase.value || window.prompt("Enter key-protection passphrase:") || "" : void 0;
+  setStatus(keysStatus, "Exporting sealed keypair\u2026", "info");
+  try {
+    const res = await api.exportKeyPair({ keyPairId: kp.id, stepUpToken: token, passphrase });
+    downloadBlob(base64ToBytes(res.zipBase64), res.fileName, res.contentType);
+    setStatus(keysStatus, `Exported "${res.fileName}" after MFA verification.`, "success");
+    await refreshAudit();
+  } catch (err) {
+    setStatus(keysStatus, err instanceof Error ? err.message : "Export failed.", "error");
+  }
+}
+async function handleRevokeKey(kp) {
+  if (!window.confirm(`Revoke "${kp.label}"? It will remain available for MFA-gated decryption of old data, but blocked for new encryptions.`)) return;
+  try {
+    await api.revokeKeyPair(kp.id);
+    setStatus(keysStatus, `Revoked "${kp.label}".`, "warning");
+    await Promise.all([refreshKeys(), refreshAudit()]);
+  } catch (err) {
+    setStatus(keysStatus, err instanceof Error ? err.message : "Could not revoke keypair.", "error");
+  }
+}
+function renderFilesList(items) {
+  filesList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No encrypted files stored in Blocks Data Storage yet.";
+    filesList.appendChild(li);
+    return;
+  }
+  for (const f of items) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = f.originalFileName;
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${formatBytes(f.encryptedSizeBytes)} VLTQ \xB7 SHA-256 ${f.sha256.slice(0, 12)}\u2026 \xB7 ${formatDate(f.uploadedAt)}`;
+    meta.append(title, sub);
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "small";
+    dlBtn.textContent = "Download (MFA)";
+    dlBtn.onclick = () => void handleDownloadFile(f);
+    const decBtnItem = document.createElement("button");
+    decBtnItem.type = "button";
+    decBtnItem.className = "plain small";
+    decBtnItem.textContent = "Decrypt";
+    decBtnItem.onclick = () => {
+      setDecryptTarget({ type: "file", id: f.id, label: f.originalFileName });
+      if (f.keyPairId) vaultKeySelect.value = f.keyPairId;
+      segWorkspace.open = true;
+      activateTab("tab-crypto");
+      passwordInput.focus();
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "danger small";
+    delBtn.textContent = "Delete";
+    delBtn.onclick = () => void handleDeleteFile(f);
+    actions.append(dlBtn, decBtnItem, delBtn);
+    li.append(meta, actions);
+    filesList.appendChild(li);
+  }
+}
+async function refreshFiles() {
+  try {
+    const res = await api.listFiles(filesSearch.value);
+    if (!filesSearch.value.trim()) {
+      cachedFilesCount = res.items.length;
+      updateStorageCount();
+    }
+    renderFilesList(res.items);
+    setStatus(filesStatus, `${res.items.length} encrypted file(s) in Private Blocks Data Storage.`, "info");
+  } catch (err) {
+    setStatus(filesStatus, err instanceof Error ? err.message : "Could not list files.", "error");
+  }
+}
+async function handleDownloadFile(f) {
+  const token = await requestMfaStepUp(
+    "file_download",
+    f.id,
+    `Download encrypted file "${f.originalFileName}" from private Blocks Data Storage.`
+  );
+  if (!token) return;
+  setStatus(filesStatus, "Verifying MFA grant and integrity hash\u2026", "info");
+  try {
+    const res = await api.downloadFile(f.id, token);
+    downloadBlob(base64ToBytes(res.encryptedBase64), res.fileName, res.contentType);
+    setStatus(filesStatus, `Downloaded "${res.fileName}" (SHA-256 verified).`, "success");
+    await refreshAudit();
+  } catch (err) {
+    setStatus(filesStatus, err instanceof Error ? err.message : "Download failed.", "error");
+  }
+}
+async function handleDeleteFile(f) {
+  if (!window.confirm(`Delete "${f.originalFileName}" from Private Blocks Data Storage?`)) return;
+  try {
+    await api.deleteFile(f.id);
+    setStatus(filesStatus, `Deleted "${f.originalFileName}".`, "success");
+    await Promise.all([refreshFiles(), refreshAudit()]);
+  } catch (err) {
+    setStatus(filesStatus, err instanceof Error ? err.message : "Delete failed.", "error");
+  }
+}
+function renderEntriesList(items) {
+  entriesList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No saved VLTQ text entries yet.";
+    entriesList.appendChild(li);
+    return;
+  }
+  for (const e of items) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = e.label;
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${e.format} \xB7 ${formatDate(e.encryptedAt)}`;
+    meta.append(title, sub);
     const actions = document.createElement("div");
     actions.className = "saved-actions";
     const loadBtn = document.createElement("button");
     loadBtn.type = "button";
     loadBtn.className = "small";
-    loadBtn.textContent = "Load";
-    loadBtn.onclick = () => void loadRecord(item.id);
-    const deleteBtn = document.createElement("button");
-    deleteBtn.type = "button";
-    deleteBtn.className = "danger small";
-    deleteBtn.textContent = "Delete";
-    deleteBtn.onclick = () => void deleteRecord(item);
-    actions.append(loadBtn, deleteBtn);
+    loadBtn.textContent = "Load (MFA)";
+    loadBtn.onclick = () => void handleLoadEntry(e);
+    const decEntryBtn = document.createElement("button");
+    decEntryBtn.type = "button";
+    decEntryBtn.className = "plain small";
+    decEntryBtn.textContent = "Decrypt";
+    decEntryBtn.onclick = () => {
+      setDecryptTarget({ type: "entry", id: e.id, label: e.label });
+      if (e.keyPairId) vaultKeySelect.value = e.keyPairId;
+      segWorkspace.open = true;
+      activateTab("tab-crypto");
+      passwordInput.focus();
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "danger small";
+    delBtn.textContent = "Delete";
+    delBtn.onclick = () => void handleDeleteEntry(e);
+    actions.append(loadBtn, decEntryBtn, delBtn);
     li.append(meta, actions);
-    savedList.appendChild(li);
+    entriesList.appendChild(li);
   }
 }
-async function refreshSavedList() {
+async function refreshEntries() {
   try {
-    const items = await api.list(searchInput.value);
-    renderSavedList(items);
-    if (!searchInput.value.trim()) {
-      savedTabCount.textContent = String(items.length);
+    const res = await api.listEntries(entriesSearch.value);
+    if (!entriesSearch.value.trim()) {
+      cachedEntriesCount = res.items.length;
+      updateStorageCount();
     }
-    setStatus(
-      dbStatus,
-      items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`,
-      "info"
-    );
+    renderEntriesList(res.items);
+    setStatus(entriesStatus, `${res.items.length} saved VLTQ entry(s).`, "info");
   } catch (err) {
-    savedList.replaceChildren();
-    handleApiError(err, dbStatus);
+    setStatus(entriesStatus, err instanceof Error ? err.message : "Could not load entries.", "error");
   }
 }
-async function loadRecord(id) {
+async function handleLoadEntry(entry) {
+  const token = await requestMfaStepUp(
+    "entry_access",
+    entry.id,
+    `Fetch ciphertext for saved entry "${entry.label}".`
+  );
+  if (!token) return;
   try {
-    const record = await api.get(id);
-    file.value = "";
-    input.value = record.encryption;
-    output.value = "";
-    copyOutputBtn.disabled = true;
-    lastEncryptedPayload = null;
-    saveBtn.disabled = true;
-    let isWrapped = false;
-    try {
-      isWrapped = isVltQ(fromBase64(record.encryption));
-    } catch {
-      isWrapped = false;
-    }
-    if (isWrapped) {
-      setStatus(
-        status,
-        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.`,
-        pqcSecretKey ? "info" : "warning"
-      );
-      setStatus(dbStatus, `Loaded "${record.label}".`, "success");
-    } else {
-      setStatus(
-        status,
-        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`,
-        "warning"
-      );
-      setStatus(dbStatus, `Loaded "${record.label}" (legacy format \u2014 cannot decrypt under VLTQ-only mode).`, "warning");
-    }
+    const res = await api.getEntry(entry.id, token);
+    inputText.value = res.item.encryption;
+    if (res.item.keyPairId) vaultKeySelect.value = res.item.keyPairId;
+    setDecryptTarget(null);
     segWorkspace.open = true;
     activateTab("tab-crypto");
-    if (!password.value) password.focus();
-    else if (!saltInput.value) saltInput.focus();
+    setStatus(statusEl, `Loaded "${entry.label}" after MFA verification.`, "success");
+    await refreshAudit();
   } catch (err) {
-    handleApiError(err, dbStatus);
+    setStatus(entriesStatus, err instanceof Error ? err.message : "Could not load entry.", "error");
   }
 }
-async function deleteRecord(item) {
-  if (!window.confirm(`Delete "${item.label}"? This cannot be undone.`)) return;
-  setStatus(dbStatus, "Deleting\u2026", "info");
+async function handleDeleteEntry(entry) {
+  if (!window.confirm(`Delete saved entry "${entry.label}"?`)) return;
   try {
-    await api.remove(item.id);
-    await Promise.all([refreshSavedList(), loadSettings()]);
-    setStatus(dbStatus, `Deleted "${item.label}".`, "success");
+    await api.deleteEntry(entry.id);
+    setStatus(entriesStatus, `Deleted "${entry.label}".`, "success");
+    await Promise.all([refreshEntries(), refreshAudit()]);
   } catch (err) {
-    handleApiError(err, dbStatus);
+    setStatus(entriesStatus, err instanceof Error ? err.message : "Delete failed.", "error");
   }
 }
-async function saveToDb() {
-  if (!lastEncryptedPayload) {
-    setStatus(status, "Encrypt text first before saving to SQLite.", "warning");
+function renderAudit(items) {
+  auditTbody.replaceChildren();
+  if (items.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "hint";
+    td.textContent = "No audit events yet.";
+    tr.appendChild(td);
+    auditTbody.appendChild(tr);
     return;
   }
-  const label = labelInput.value.trim();
-  if (!label) {
-    setStatus(status, "Enter a label before saving to SQLite.", "warning");
-    labelInput.focus();
-    return;
-  }
-  saveBtn.disabled = true;
-  setStatus(status, "Saving\u2026", "info");
-  try {
-    const created = await api.create(label, lastEncryptedPayload);
-    lastEncryptedPayload = null;
-    setStatus(
-      status,
-      `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt, password, and PQC keys were not stored.`,
-      "success"
-    );
-    await Promise.all([refreshSavedList(), loadSettings()]);
-  } catch (err) {
-    saveBtn.disabled = false;
-    handleApiError(err, status);
-  }
-}
-async function run(encrypting) {
-  buttons.forEach((b) => b.disabled = true);
-  saveBtn.disabled = true;
-  copyOutputBtn.disabled = true;
-  output.value = "";
-  lastEncryptedPayload = null;
-  setStatus(status, "Working\u2026", "info");
-  try {
-    const pw = password.value;
-    if (!pw) throw new Error("Enter an encryption password.");
-    if (encrypting && pw.length < 12) throw new Error("Use a password of at least 12 characters.");
-    const salt = saltInput.value;
-    if (encrypting) {
-      validateSalt(salt);
-      if (!pqcPublicKey) {
-        throw new Error("Load a PQC public key (.pub.json) or generate a keypair. Only VLTQ encryption is allowed.");
-      }
-    }
-    const f = file.files?.[0];
-    if (f) {
-      if (f.size > MAX_FILE) throw new Error("Choose a file under 100 MB.");
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      if (encrypting) {
-        const result = await encryptVltQ(bytes, pw, salt, pqcPublicKey);
-        download(result, `${f.name}.vault`);
-        setStatus(status, "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).", "success");
+  for (const item of items) {
+    const tr = document.createElement("tr");
+    const cols = [
+      formatDate(item.occurredAt),
+      item.action,
+      item.outcome,
+      item.resourceType,
+      item.mfaVerified ? "Verified" : "\u2014",
+      item.reason || ""
+    ];
+    cols.forEach((val, idx) => {
+      const td = document.createElement("td");
+      if (idx === 2) {
+        const pill = document.createElement("span");
+        pill.className = "mini-pill";
+        pill.dataset.tone = val === "success" ? "ok" : val === "denied" ? "warn" : "err";
+        pill.textContent = val;
+        td.appendChild(pill);
       } else {
-        if (!isVltQ(bytes)) {
-          throw new Error("Only VLTQ (post-quantum layered) encrypted files are accepted. Old formats are disabled.");
-        }
-        if (!pqcSecretKey) {
-          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
-        }
-        const result = await decryptVltQ(bytes, pw, salt, pqcSecretKey);
-        const name = f.name.endsWith(".vault") ? f.name.slice(0, -6) : `decrypted-${f.name}`;
-        download(result, name);
-        setStatus(status, "Decrypted VLTQ file downloaded.", "success");
+        td.textContent = val;
       }
-    } else {
-      if (!input.value) throw new Error("Enter some text or choose a file.");
-      if (encrypting) {
-        const encryptedText = toBase64(
-          await encryptVltQ(new TextEncoder().encode(input.value), pw, salt, pqcPublicKey)
-        );
-        output.value = encryptedText;
-        copyOutputBtn.disabled = false;
-        lastEncryptedPayload = encryptedText;
-        saveBtn.disabled = false;
-        setStatus(status, "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.", "success");
-      } else {
-        const payload = fromBase64(input.value);
-        if (!isVltQ(payload)) {
-          throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
-        }
-        if (!pqcSecretKey) {
-          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
-        }
-        output.value = new TextDecoder().decode(await decryptVltQ(payload, pw, salt, pqcSecretKey));
-        copyOutputBtn.disabled = false;
-        setStatus(status, "Decrypted (VLTQ).", "success");
-      }
-    }
-  } catch (err) {
-    setStatus(status, err instanceof Error ? err.message : "Something went wrong.", "error");
-  } finally {
-    buttons.forEach((b) => b.disabled = false);
+      tr.appendChild(td);
+    });
+    auditTbody.appendChild(tr);
   }
 }
-async function handleSignOut() {
+async function refreshAudit() {
   try {
-    await api.logout();
-  } catch {
-  }
-  showLogin("Signed out.", "info");
-}
-async function submitPasswordChange(currentEl, newEl, confirmEl, submitBtn, statusEl, isForced) {
-  const currentPassword = currentEl.value;
-  const newPassword = newEl.value;
-  const confirmPassword = confirmEl.value;
-  if (!currentPassword) {
-    setStatus(statusEl, "Enter your current password.", "error");
-    currentEl.focus();
-    return;
-  }
-  if (newPassword.length < MIN_LOGIN_PW) {
-    setStatus(statusEl, `New password must be at least ${MIN_LOGIN_PW} characters.`, "error");
-    newEl.focus();
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    setStatus(statusEl, "New password and confirmation do not match.", "error");
-    confirmEl.focus();
-    return;
-  }
-  submitBtn.disabled = true;
-  setStatus(statusEl, "Updating password\u2026", "info");
-  try {
-    const state = await api.changePassword(currentPassword, newPassword);
-    currentEl.value = newEl.value = confirmEl.value = "";
-    if (isForced) {
-      await showApp(state.username || "admin");
-    } else {
-      setStatus(statusEl, "Login password updated.", "success");
-    }
+    const res = await api.listAudit();
+    renderAudit(res.items);
+    setStatus(auditStatus, `${res.items.length} audit event(s).`, "info");
   } catch (err) {
-    handleApiError(err, statusEl);
-  } finally {
-    submitBtn.disabled = false;
+    setStatus(auditStatus, err instanceof Error ? err.message : "Could not load audit trail.", "error");
   }
 }
-loginForm.onsubmit = async (e) => {
-  e.preventDefault();
-  const username = loginUsername.value.trim();
-  const pw = loginPassword.value;
-  if (!username || !pw) {
-    setStatus(loginStatus, "Enter both username and password.", "error");
-    return;
-  }
-  loginSubmit.disabled = true;
-  setStatus(loginStatus, "Signing in\u2026", "info");
+ssoLoginBtn.onclick = async () => {
+  ssoLoginBtn.disabled = true;
+  setStatus(loginStatus, "Redirecting to SELISE Blocks hosted login\u2026", "info");
   try {
-    const state = await api.login(username, pw);
-    loginPassword.value = "";
-    if (state.mustChangePassword) {
-      showForcePasswordChange(state.username || username);
-    } else {
-      await showApp(state.username || username);
-    }
+    await startHostedLogin();
   } catch (err) {
-    setStatus(loginStatus, err instanceof Error ? err.message : "Sign in failed.", "error");
-  } finally {
-    loginSubmit.disabled = false;
+    ssoLoginBtn.disabled = false;
+    setStatus(loginStatus, err instanceof Error ? err.message : "Login redirect failed.", "error");
   }
 };
-forcePwForm.onsubmit = (e) => {
-  e.preventDefault();
-  void submitPasswordChange(
-    forceCurrentPw,
-    forceNewPw,
-    forceConfirmPw,
-    forcePwSubmit,
-    forcePwStatus,
-    true
-  );
-};
-settingsPwForm.onsubmit = (e) => {
-  e.preventDefault();
-  void submitPasswordChange(
-    settingsCurrentPw,
-    settingsNewPw,
-    settingsConfirmPw,
-    settingsPwSubmit,
-    settingsPwStatus,
-    false
-  );
-};
-logoutBtn.onclick = () => void handleSignOut();
-forceLogoutBtn.onclick = () => void handleSignOut();
-buttons[0].onclick = () => void run(true);
-buttons[1].onclick = () => void run(false);
-saveBtn.onclick = () => void saveToDb();
-copyOutputBtn.onclick = async () => {
-  if (!output.value) return;
-  try {
-    await navigator.clipboard.writeText(output.value);
-    setStatus(status, "Result copied to clipboard.", "success");
-  } catch {
-    output.select();
-    setStatus(status, "Select and press Ctrl+C to copy the result.", "warning");
-  }
-};
-genSaltBtn.onclick = () => {
-  saltInput.value = generateSalt();
-  updateSaltCount();
-  saltInput.focus();
-  saltInput.select();
-  setStatus(status, "Generated 12-character plain-text salt. Save it safely \u2014 it is never stored.", "warning");
+logoutBtn.onclick = async () => {
+  await signOut();
+  appView.hidden = true;
+  loginView.hidden = false;
+  setStatus(loginStatus, "Signed out.", "info");
 };
 saltInput.oninput = updateSaltCount;
-genPqcKeysBtn.onclick = () => {
+genSaltBtn.onclick = async () => {
+  genSaltBtn.disabled = true;
   try {
-    const kp = generatePqcKeyPair();
-    const zipBytes = createZip([
-      { name: "vault-pqc.pub.json", data: serializePublicKey(kp.publicKey) },
-      { name: "vault-pqc.key.json", data: serializeSecretKey(kp.secretKey) }
-    ]);
-    download(zipBytes, "vault-pqc-keypair.zip", "application/zip");
-    pqcPublicKey = kp.publicKey;
-    updatePqcStatus(
-      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc-keypair.zip (contains vault-pqc.pub.json + vault-pqc.key.json). Extract it and store vault-pqc.key.json safely offline!",
-      "warning"
-    );
+    const res = await api.generateSalt();
+    saltInput.value = res.salt;
+    updateSaltCount();
+    setStatus(statusEl, "Generated 12-char salt on backend CSPRNG. Save it offline \u2014 never stored.", "warning");
   } catch (err) {
-    updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.", "error");
+    setStatus(statusEl, err instanceof Error ? err.message : "Could not generate salt.", "error");
+  } finally {
+    genSaltBtn.disabled = false;
   }
 };
-pqcPubFile.onchange = async () => {
-  const chosen = pqcPubFile.files?.[0];
-  if (!chosen) {
-    pqcPublicKey = null;
-    updatePqcStatus();
-    return;
-  }
+externalPubFile.onchange = async () => {
+  const f = externalPubFile.files?.[0];
+  loadedExternalPubJson = f ? await f.text() : "";
+  setStatus(pqcStatus, f ? `Loaded external public key "${f.name}".` : "External public key cleared.", "info");
+};
+externalKeyFile.onchange = async () => {
+  const f = externalKeyFile.files?.[0];
+  loadedExternalKeyJson = f ? await f.text() : "";
+  setStatus(pqcStatus, f ? `Loaded external private key "${f.name}".` : "External private key cleared.", "info");
+};
+encBtn.onclick = async () => {
+  encBtn.disabled = true;
+  decBtn.disabled = true;
+  copyOutputBtn.disabled = true;
+  outputText.value = "";
+  setStatus(statusEl, "Encrypting on SELISE Blocks backend\u2026", "info");
   try {
-    pqcPublicKey = parsePublicKeyJson(await chosen.text());
-    updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key ready." : "Load private key to decrypt."}`, "success");
+    const chosenFile = fileInput.files?.[0];
+    const keyPairId = vaultKeySelect.value || void 0;
+    if (chosenFile) {
+      if (chosenFile.size > MAX_FILE_BYTES) {
+        throw new Error(`Choose a file under ${MAX_FILE_BYTES / (1024 * 1024)} MB.`);
+      }
+      const bytes = new Uint8Array(await chosenFile.arrayBuffer());
+      const res = await api.encrypt({
+        fileBase64: bytesToBase64(bytes),
+        fileName: chosenFile.name,
+        mimeType: chosenFile.type || "application/octet-stream",
+        saveToStorage: saveFileStorage.checked,
+        password: passwordInput.value,
+        salt: saltInput.value,
+        keyPairId,
+        publicKeyJson: keyPairId ? void 0 : loadedExternalPubJson
+      });
+      if (res.saved) {
+        setStatus(statusEl, "Encrypted file stored in Private Blocks Data Storage (VLTQ). MFA required to download.", "success");
+        await Promise.all([refreshFiles(), refreshAudit()]);
+      } else {
+        downloadBlob(base64ToBytes(String(res.encryptedBase64)), String(res.fileName));
+        setStatus(statusEl, "Encrypted .vault file downloaded (not saved in storage).", "success");
+      }
+    } else {
+      const res = await api.encrypt({
+        plaintext: inputText.value,
+        saveLabel: saveLabelInput.value.trim() || void 0,
+        password: passwordInput.value,
+        salt: saltInput.value,
+        keyPairId,
+        publicKeyJson: keyPairId ? void 0 : loadedExternalPubJson
+      });
+      outputText.value = String(res.ciphertextBase64 || "");
+      copyOutputBtn.disabled = !outputText.value;
+      if (res.saved) {
+        setStatus(statusEl, `Encrypted (VLTQ) and saved entry "${saveLabelInput.value.trim()}".`, "success");
+        saveLabelInput.value = "";
+        await Promise.all([refreshEntries(), refreshAudit()]);
+      } else {
+        setStatus(statusEl, "Encrypted on backend (VLTQ). Salt & password were not stored.", "success");
+      }
+    }
   } catch (err) {
-    pqcPublicKey = null;
-    pqcPubFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC public key file.", "error");
+    setStatus(statusEl, err instanceof Error ? err.message : "Encryption failed.", "error");
+  } finally {
+    encBtn.disabled = false;
+    decBtn.disabled = false;
   }
 };
-pqcKeyFile.onchange = async () => {
-  const chosen = pqcKeyFile.files?.[0];
-  if (!chosen) {
-    pqcSecretKey = null;
-    updatePqcStatus();
-    return;
-  }
+decBtn.onclick = async () => {
+  encBtn.disabled = true;
+  decBtn.disabled = true;
+  copyOutputBtn.disabled = true;
+  outputText.value = "";
   try {
-    pqcSecretKey = parseSecretKeyJson(await chosen.text());
-    updatePqcStatus(`${pqcPublicKey ? "Public key ready." : "Load public key to encrypt."} Loaded private key "${chosen.name}".`, "success");
+    const keyPairId = vaultKeySelect.value || void 0;
+    const chosenFile = fileInput.files?.[0];
+    const target = selectedDecryptTarget;
+    let stepUpToken;
+    if (target) {
+      const token = await requestMfaStepUp(
+        "vault_decrypt",
+        target.id,
+        `Decrypt stored ${target.type} "${target.label}".`
+      );
+      if (!token) return;
+      stepUpToken = token;
+    } else if (keyPairId && !loadedExternalKeyJson) {
+      const kp = cachedKeys.find((k) => k.id === keyPairId);
+      const token = await requestMfaStepUp(
+        "vault_decrypt",
+        keyPairId,
+        `Decrypt using Vault-stored private key "${kp?.label || keyPairId}".`
+      );
+      if (!token) return;
+      stepUpToken = token;
+    }
+    setStatus(statusEl, "Decrypting on SELISE Blocks backend\u2026", "info");
+    const res = await api.decrypt({
+      vaultFileId: target?.type === "file" ? target.id : void 0,
+      entryId: target?.type === "entry" ? target.id : void 0,
+      fileBase64: !target && chosenFile ? bytesToBase64(new Uint8Array(await chosenFile.arrayBuffer())) : void 0,
+      fileName: !target && chosenFile ? chosenFile.name : void 0,
+      ciphertextBase64: !target && !chosenFile ? inputText.value : void 0,
+      keyPairId: keyPairId && !loadedExternalKeyJson ? keyPairId : void 0,
+      secretKeyJson: !keyPairId || loadedExternalKeyJson ? loadedExternalKeyJson || void 0 : void 0,
+      passphrase: vaultKeyPassphrase.value || void 0,
+      stepUpToken,
+      password: passwordInput.value,
+      salt: saltInput.value
+    });
+    if (res.mode === "file") {
+      downloadBlob(
+        base64ToBytes(String(res.fileBase64)),
+        String(res.fileName || "decrypted-file"),
+        String(res.mimeType || "application/octet-stream")
+      );
+      setStatus(statusEl, `Decrypted "${String(res.fileName)}" downloaded.`, "success");
+    } else {
+      outputText.value = String(res.plaintext || "");
+      copyOutputBtn.disabled = !outputText.value;
+      setStatus(statusEl, "Decrypted on backend (VLTQ).", "success");
+    }
+    setDecryptTarget(null);
+    await refreshAudit();
   } catch (err) {
-    pqcSecretKey = null;
-    pqcKeyFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC private key file.", "error");
+    setStatus(statusEl, err instanceof Error ? err.message : "Decryption failed.", "error");
+  } finally {
+    encBtn.disabled = false;
+    decBtn.disabled = false;
   }
 };
-refreshBtn.onclick = () => void refreshSavedList();
-searchInput.oninput = () => {
-  window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => void refreshSavedList(), 150);
+clearBtn.onclick = () => {
+  passwordInput.value = "";
+  saltInput.value = "";
+  inputText.value = "";
+  outputText.value = "";
+  fileInput.value = "";
+  saveLabelInput.value = "";
+  vaultKeyPassphrase.value = "";
+  externalPubFile.value = "";
+  externalKeyFile.value = "";
+  loadedExternalPubJson = "";
+  loadedExternalKeyJson = "";
+  copyOutputBtn.disabled = true;
+  setDecryptTarget(null);
+  updateSaltCount();
+  setStatus(statusEl, "");
 };
-$("clear").onclick = clearVaultFields;
-dbPathForm.onsubmit = async (e) => {
+copyOutputBtn.onclick = async () => {
+  if (!outputText.value) return;
+  await navigator.clipboard.writeText(outputText.value);
+  setStatus(statusEl, "Result copied.", "success");
+};
+keyGenForm.onsubmit = async (e) => {
   e.preventDefault();
-  if (dbPathControls.hidden) return;
-  const nextPath = dbPathInput.value.trim();
-  if (!nextPath) {
-    setStatus(settingsStatus, "Enter a physical SQLite file path.", "error");
-    dbPathInput.focus();
+  keyGenBtn.disabled = true;
+  setStatus(keysStatus, "Generating & sealing X-Wing keypair on backend\u2026", "info");
+  try {
+    const res = await api.generateKeyPair({
+      label: keyLabelInput.value.trim(),
+      passphrase: keyPassphraseInput.value || void 0
+    });
+    keyLabelInput.value = "";
+    keyPassphraseInput.value = "";
+    setStatus(keysStatus, `Sealed "${res.item.label}" (FP ${res.item.keyFingerprint.slice(0, 12)}\u2026). Private key never left backend unencrypted.`, "success");
+    await Promise.all([refreshKeys(), refreshAudit()]);
+    vaultKeySelect.value = res.item.id;
+  } catch (err) {
+    setStatus(keysStatus, err instanceof Error ? err.message : "Key generation failed.", "error");
+  } finally {
+    keyGenBtn.disabled = false;
+  }
+};
+keyImportBtn.onclick = async () => {
+  const pubFile = importPubFile.files?.[0];
+  const keyFile = importKeyFile.files?.[0];
+  const label = keyLabelInput.value.trim();
+  if (!label || !pubFile || !keyFile) {
+    setStatus(keysStatus, "Enter a label and choose both .pub.json and .key.json files.", "warning");
     return;
   }
-  dbPathApplyBtn.disabled = true;
-  setStatus(settingsStatus, "Updating SQLite path\u2026", "info");
+  keyImportBtn.disabled = true;
+  setStatus(keysStatus, "Verifying & sealing keypair on backend\u2026", "info");
   try {
-    const info = await api.setDbPath(nextPath, dbCopyCurrent.checked);
-    dbCopyCurrent.checked = false;
-    applyDbInfo(info);
-    await refreshSavedList();
-    setStatus(settingsStatus, `Active SQLite file switched to ${info.dbPath}`, "success");
+    const res = await api.importKeyPair({
+      label,
+      publicKeyJson: await pubFile.text(),
+      secretKeyJson: await keyFile.text(),
+      passphrase: keyPassphraseInput.value || void 0
+    });
+    importPubFile.value = "";
+    importKeyFile.value = "";
+    keyLabelInput.value = "";
+    keyPassphraseInput.value = "";
+    setStatus(keysStatus, `Imported & sealed "${res.item.label}".`, "success");
+    await Promise.all([refreshKeys(), refreshAudit()]);
   } catch (err) {
-    handleApiError(err, settingsStatus);
+    setStatus(keysStatus, err instanceof Error ? err.message : "Key import failed.", "error");
   } finally {
-    dbPathApplyBtn.disabled = false;
+    keyImportBtn.disabled = false;
   }
 };
-exportDbBtn.onclick = async () => {
-  exportDbBtn.disabled = true;
-  setStatus(settingsStatus, "Exporting\u2026", "info");
+keysRefreshBtn.onclick = () => void refreshKeys();
+filesRefreshBtn.onclick = () => void refreshFiles();
+entriesRefreshBtn.onclick = () => void refreshEntries();
+auditRefreshBtn.onclick = () => void refreshAudit();
+filesSearch.oninput = () => void refreshFiles();
+entriesSearch.oninput = () => void refreshEntries();
+filesUploadTrigger.onclick = () => filesUploadInput.click();
+filesUploadInput.onchange = async () => {
+  const f = filesUploadInput.files?.[0];
+  filesUploadInput.value = "";
+  if (!f) return;
+  if (f.size > MAX_FILE_BYTES + 16384) {
+    setStatus(filesStatus, "Encrypted file exceeds maximum storage limit.", "error");
+    return;
+  }
+  setStatus(filesStatus, "Uploading encrypted .vault file to Private Blocks Data Storage\u2026", "info");
   try {
-    const { blob, fileName } = await api.exportDb();
-    download(blob, fileName);
-    setStatus(settingsStatus, `Exported "${fileName}".`, "success");
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    await api.uploadEncryptedFile({
+      fileName: f.name,
+      mimeType: "application/octet-stream",
+      sizeBytes: bytes.byteLength,
+      encryptedBase64: bytesToBase64(bytes),
+      keyPairId: vaultKeySelect.value || void 0
+    });
+    setStatus(filesStatus, `Uploaded "${f.name}" (VLTQ validated).`, "success");
+    await Promise.all([refreshFiles(), refreshAudit()]);
   } catch (err) {
-    handleApiError(err, settingsStatus);
-  } finally {
-    exportDbBtn.disabled = false;
+    setStatus(filesStatus, err instanceof Error ? err.message : "Upload failed.", "error");
   }
 };
-importDbBtn.onclick = () => importDbFile.click();
-importDbFile.onchange = async () => {
-  const chosen = importDbFile.files?.[0];
-  importDbFile.value = "";
-  if (!chosen) return;
-  importDbBtn.disabled = true;
-  setStatus(settingsStatus, "Importing\u2026", "info");
+totpSetupBtn.onclick = async () => {
+  totpSetupBtn.disabled = true;
   try {
-    const info = await api.importDb(chosen);
-    applyDbInfo(info);
-    await refreshSavedList();
-    setStatus(settingsStatus, `Imported "${chosen.name}" into ${info.dbPath}`, "success");
+    const res = await blocksClient.mfa.totp.setup();
+    totpSetupOutput.hidden = false;
+    totpSetupOutput.textContent = JSON.stringify(res, null, 2);
+    setStatus(mfaStatus, "Add the secret/URI above to your authenticator app, then verify the 6-digit code.", "info");
   } catch (err) {
-    handleApiError(err, settingsStatus);
+    setStatus(mfaStatus, err instanceof Error ? err.message : "TOTP setup failed.", "error");
   } finally {
-    importDbBtn.disabled = false;
+    totpSetupBtn.disabled = false;
+  }
+};
+totpVerifyBtn.onclick = async () => {
+  const code = totpVerifyCode.value.trim();
+  if (!code) {
+    setStatus(mfaStatus, "Enter the 6-digit code from your authenticator app.", "warning");
+    return;
+  }
+  totpVerifyBtn.disabled = true;
+  try {
+    await blocksClient.mfa.totp.verifySetup({ code });
+    totpVerifyCode.value = "";
+    totpSetupOutput.hidden = true;
+    totpSetupOutput.textContent = "";
+    setStatus(mfaStatus, "TOTP MFA enrolled and active.", "success");
+  } catch (err) {
+    setStatus(mfaStatus, err instanceof Error ? err.message : "TOTP verification failed.", "error");
+  } finally {
+    totpVerifyBtn.disabled = false;
+  }
+};
+mfaUseTotpBtn.onclick = async () => {
+  try {
+    await blocksClient.mfa.setMethod({ mfaType: 1 });
+    setStatus(mfaStatus, "Active MFA method switched to Authenticator App (TOTP).", "success");
+  } catch (err) {
+    setStatus(mfaStatus, err instanceof Error ? err.message : "Could not switch to TOTP.", "error");
+  }
+};
+mfaUseEmailBtn.onclick = async () => {
+  try {
+    await blocksClient.mfa.setMethod({ mfaType: 2 });
+    setStatus(mfaStatus, "Active MFA method switched to Email OTP.", "success");
+  } catch (err) {
+    setStatus(mfaStatus, err instanceof Error ? err.message : "Could not switch to Email OTP.", "error");
+  }
+};
+backupCountBtn.onclick = async () => {
+  try {
+    const res = await blocksClient.mfa.backupCodes.list();
+    setStatus(backupStatus, `Remaining unused backup codes: ${String(res.remaining ?? 0)}.`, "info");
+  } catch (err) {
+    setStatus(backupStatus, err instanceof Error ? err.message : "Could not check backup codes.", "error");
+  }
+};
+backupGenBtn.onclick = async () => {
+  if (!window.confirm("Generate fresh backup codes? Any previous unused codes will be invalidated.")) return;
+  try {
+    const res = await blocksClient.mfa.backupCodes.generate();
+    backupCodesOutput.hidden = false;
+    backupCodesOutput.textContent = JSON.stringify(res, null, 2);
+    setStatus(backupStatus, "Save these backup codes securely offline. They will not be shown again.", "warning");
+  } catch (err) {
+    setStatus(backupStatus, err instanceof Error ? err.message : "Could not generate backup codes.", "error");
   }
 };
 async function bootstrap() {
   updateSaltCount();
   if (!window.isSecureContext) {
-    showLogin("Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.", "error");
-    loginSubmit.disabled = true;
+    setStatus(loginStatus, "Open Mr. Vault over HTTPS (required for hosted SSO cookies).", "error");
+    ssoLoginBtn.disabled = true;
     return;
   }
-  try {
-    const state = await api.me();
-    if (!state.authenticated) {
-      showLogin();
-    } else if (state.mustChangePassword) {
-      showForcePasswordChange(state.username || "admin");
-    } else {
-      await showApp(state.username || "admin");
+  if (isOidcCallbackUrl()) {
+    setStatus(loginStatus, "Completing SELISE Blocks sign-in\u2026", "info");
+    try {
+      await completeHostedLoginCallback();
+    } catch (err) {
+      setStatus(loginStatus, err instanceof Error ? err.message : "SSO callback failed.", "error");
+      return;
     }
-  } catch (err) {
-    showLogin(err instanceof Error ? err.message : "Could not reach Vault backend.", "error");
   }
+  const session = await resolveCurrentSession();
+  if (!session) {
+    loginView.hidden = false;
+    appView.hidden = true;
+    if (!isOidcConfigured()) {
+      setStatus(
+        loginStatus,
+        "OIDC client not yet registered for Mr. Vault (see docs/DEPLOYMENT.md Step 2). Set window.__MR_VAULT_BLOCKS_CONFIG__.oidcClientId after provisioning.",
+        "warning"
+      );
+    }
+    return;
+  }
+  signedInUser.textContent = session.displayName;
+  loginView.hidden = true;
+  appView.hidden = false;
+  activateTab("tab-crypto");
+  await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
 }
 void bootstrap();
-/*! Bundled license information:
-
-@noble/curves/utils.js:
-@noble/curves/abstract/modular.js:
-@noble/curves/abstract/curve.js:
-@noble/curves/abstract/edwards.js:
-@noble/curves/abstract/montgomery.js:
-@noble/curves/ed25519.js:
-  (*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) *)
-
-@noble/post-quantum/_hashes.js:
-@noble/post-quantum/utils.js:
-@noble/post-quantum/ml-kem.js:
-@noble/post-quantum/hybrid.js:
-  (*! noble-post-quantum - MIT License (c) 2024 Paul Miller (paulmillr.com) *)
-*/

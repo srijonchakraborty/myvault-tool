@@ -1,0 +1,8 @@
+{
+  "name": "Vault VLTQ Encrypt",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [{ "method": "POST", "path": "/vault/encrypt" }],
+  "bodyLimitBytes": 10485760,
+  "tags": ["vault", "crypto", "storage"]
+}

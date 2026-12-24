@@ -1,0 +1,22 @@
+{
+  "schemaName": "VaultFile",
+  "collectionName": "VaultFiles",
+  "schemaType": 1,
+  "fields": [
+    { "name": "fileId", "type": "String", "isArray": false },
+    { "name": "fileVersionId", "type": "String", "isArray": false },
+    { "name": "originalFileName", "type": "String", "isArray": false },
+    { "name": "storedFileName", "type": "String", "isArray": false },
+    { "name": "mimeType", "type": "String", "isArray": false },
+    { "name": "sizeBytes", "type": "Int", "isArray": false },
+    { "name": "encryptedSizeBytes", "type": "Int", "isArray": false },
+    { "name": "sha256", "type": "String", "isArray": false },
+    { "name": "format", "type": "String", "isArray": false },
+    { "name": "suite", "type": "String", "isArray": false },
+    { "name": "keyPairId", "type": "String", "isArray": false },
+    { "name": "keyFingerprint", "type": "String", "isArray": false },
+    { "name": "configurationName", "type": "String", "isArray": false },
+    { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "uploadedAt", "type": "DateTime", "isArray": false }
+  ]
+}

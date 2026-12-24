@@ -1,0 +1,8 @@
+{
+  "name": "Vault VLTQ Decrypt",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [{ "method": "POST", "path": "/vault/decrypt" }],
+  "bodyLimitBytes": 10485760,
+  "tags": ["vault", "crypto", "mfa", "storage"]
+}
