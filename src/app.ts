@@ -27,9 +27,12 @@ const genSaltBtn = $<HTMLButtonElement>("gen-salt");
 const genPqcKeysBtn = $<HTMLButtonElement>("gen-pqc-keys");
 const pqcPubFile = $<HTMLInputElement>("pqc-pub-file");
 const pqcKeyFile = $<HTMLInputElement>("pqc-key-file");
+const pqcPubBadge = $("pqc-pub-badge");
+const pqcKeyBadge = $("pqc-key-badge");
 const pqcStatus = $("pqc-status");
 const input = $<HTMLTextAreaElement>("input");
 const output = $<HTMLTextAreaElement>("output");
+const copyOutputBtn = $<HTMLButtonElement>("copy-output");
 const file = $<HTMLInputElement>("file");
 const labelInput = $<HTMLInputElement>("label");
 const saveBtn = $<HTMLButtonElement>("save");
@@ -60,18 +63,37 @@ let pqcSecretKey: Bytes | null = null;
 let searchTimer: number | undefined;
 let storageReady = false;
 
-function updatePqcStatus(message?: string) {
+type StatusTone = "info" | "success" | "warning" | "error";
+
+function setStatus(el: HTMLElement, message: string, tone: StatusTone = "info") {
+  el.textContent = message;
   if (message) {
-    pqcStatus.textContent = message;
+    el.dataset.tone = tone;
+  } else {
+    delete el.dataset.tone;
+  }
+}
+
+function updatePqcStatus(message?: string, tone: StatusTone = "info") {
+  pqcPubBadge.dataset.loaded = pqcPublicKey ? "true" : "false";
+  pqcPubBadge.textContent = pqcPublicKey ? "Public key ready" : "Public key missing";
+  pqcKeyBadge.dataset.loaded = pqcSecretKey ? "true" : "false";
+  pqcKeyBadge.textContent = pqcSecretKey ? "Private key ready" : "Private key missing";
+  if (message) {
+    setStatus(pqcStatus, message, tone);
     return;
   }
+  const bothMissing = !pqcPublicKey && !pqcSecretKey;
+  const bothReady = Boolean(pqcPublicKey && pqcSecretKey);
+  const autoTone: StatusTone = bothReady ? "success" : bothMissing ? "warning" : "info";
   const pubState = pqcPublicKey ? "Public key loaded" : "No public key";
   const keyState = pqcSecretKey ? "Private key loaded" : "No private key";
-  pqcStatus.textContent = `${pubState} · ${keyState}. Keys stay on this device and are never stored in SQLite.`;
+  setStatus(pqcStatus, `${pubState} · ${keyState}. Keys stay strictly on this device and are never stored in SQLite.`, autoTone);
 }
 
 function updateSaltCount() {
   saltCount.textContent = `${saltInput.value.length}/${SALT_LENGTH}`;
+  saltCount.dataset.ready = saltInput.value.length === SALT_LENGTH ? "true" : "false";
 }
 
 function formatDate(iso: string): string {
@@ -165,17 +187,21 @@ function refreshSavedList() {
   const state = storage.getState();
   if (state.needsReconnect && state.fileName) {
     savedList.replaceChildren();
-    dbStatus.textContent = `Open Settings and click "Reconnect file" to load "${state.fileName}".`;
+    setStatus(dbStatus, `Open Settings and click "Reconnect file" to load "${state.fileName}".`, "warning");
     settingsDetails.open = true;
     return;
   }
   try {
     const items = storage.list(searchInput.value);
     renderSavedList(items);
-    dbStatus.textContent = items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`;
+    setStatus(
+      dbStatus,
+      items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`,
+      "info"
+    );
   } catch (e) {
     savedList.replaceChildren();
-    dbStatus.textContent = e instanceof Error ? e.message : "Database unavailable.";
+    setStatus(dbStatus, e instanceof Error ? e.message : "Database unavailable.", "error");
   }
 }
 
@@ -186,6 +212,7 @@ function loadRecord(id: number) {
     file.value = "";
     input.value = record.encryption;
     output.value = "";
+    copyOutputBtn.disabled = true;
     lastEncryptedPayload = null;
     saveBtn.disabled = true;
     let isWrapped = false;
@@ -194,67 +221,84 @@ function loadRecord(id: number) {
     } catch {
       isWrapped = false;
     }
-    status.textContent = isWrapped
-      ? `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.`
-      : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`;
-    dbStatus.textContent = `Loaded "${record.label}".`;
+    if (isWrapped) {
+      setStatus(
+        status,
+        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.`,
+        pqcSecretKey ? "info" : "warning"
+      );
+      setStatus(dbStatus, `Loaded "${record.label}".`, "success");
+    } else {
+      setStatus(
+        status,
+        `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`,
+        "warning"
+      );
+      setStatus(dbStatus, `Loaded "${record.label}" (legacy format — cannot decrypt under VLTQ-only mode).`, "warning");
+    }
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
   } catch (e) {
-    dbStatus.textContent = e instanceof Error ? e.message : "Could not load encryption.";
+    setStatus(dbStatus, e instanceof Error ? e.message : "Could not load encryption.", "error");
   }
 }
 
 async function deleteRecord(item: SavedSummary) {
   if (!window.confirm(`Delete "${item.label}"? This cannot be undone.`)) return;
-  dbStatus.textContent = "Deleting…";
+  setStatus(dbStatus, "Deleting…", "info");
   try {
     const deleted = await storage.remove(item.id);
     if (!deleted) throw new Error("Encryption not found.");
     refreshSavedList();
-    dbStatus.textContent = `Deleted "${item.label}".`;
+    setStatus(dbStatus, `Deleted "${item.label}".`, "success");
   } catch (e) {
-    dbStatus.textContent = e instanceof Error ? e.message : "Could not delete encryption.";
+    setStatus(dbStatus, e instanceof Error ? e.message : "Could not delete encryption.", "error");
   }
 }
 
 async function saveToDb() {
   if (!lastEncryptedPayload) {
-    status.textContent = "Encrypt text first before saving to SQLite.";
+    setStatus(status, "Encrypt text first before saving to SQLite.", "warning");
     return;
   }
   const label = labelInput.value.trim();
   if (!label) {
-    status.textContent = "Enter a label before saving to SQLite.";
+    setStatus(status, "Enter a label before saving to SQLite.", "warning");
     labelInput.focus();
     return;
   }
   saveBtn.disabled = true;
-  status.textContent = "Saving…";
+  setStatus(status, "Saving…", "info");
   try {
     // Store only label, salt-free VLTQ ciphertext, and encryption date.
     const created = await storage.create(label, lastEncryptedPayload);
     lastEncryptedPayload = null;
-    status.textContent = `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt, password, and PQC keys were not stored.`;
+    setStatus(
+      status,
+      `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt, password, and PQC keys were not stored.`,
+      "success"
+    );
     refreshSavedList();
   } catch (e) {
     saveBtn.disabled = false;
-    status.textContent = e instanceof Error ? e.message : "Could not save encryption.";
+    setStatus(status, e instanceof Error ? e.message : "Could not save encryption.", "error");
   }
 }
 
 async function runDbAction(action: () => Promise<StorageState>, successMessage: (state: StorageState) => string) {
   dbButtons.forEach(b => (b.disabled = true));
-  settingsStatus.textContent = "Working…";
+  setStatus(settingsStatus, "Working…", "info");
   try {
     const state = await action();
     applyStorageState(state);
     refreshSavedList();
-    settingsStatus.textContent = successMessage(state);
+    setStatus(settingsStatus, successMessage(state), "success");
   } catch (e) {
-    settingsStatus.textContent = isAbortError(e)
-      ? "Cancelled."
-      : e instanceof Error ? e.message : "Could not update SQLite storage.";
+    if (isAbortError(e)) {
+      setStatus(settingsStatus, "Cancelled.", "info");
+    } else {
+      setStatus(settingsStatus, e instanceof Error ? e.message : "Could not update SQLite storage.", "error");
+    }
     applyStorageState(storage.getState());
   } finally {
     const state = storage.getState();
@@ -265,25 +309,27 @@ async function runDbAction(action: () => Promise<StorageState>, successMessage: 
 }
 
 async function initDb() {
-  dbStatus.textContent = "Loading SQLite…";
+  setStatus(dbStatus, "Loading SQLite…", "info");
   try {
     const state = await storage.init();
     storageReady = true;
     applyStorageState(state);
     refreshSavedList();
   } catch (e) {
+    const msg = e instanceof Error ? e.message : "Could not initialize SQLite.";
     dbLocation.textContent = "Unavailable";
-    dbStatus.textContent = e instanceof Error ? e.message : "Could not initialize SQLite.";
-    settingsStatus.textContent = dbStatus.textContent;
+    setStatus(dbStatus, msg, "error");
+    setStatus(settingsStatus, msg, "error");
   }
 }
 
 async function run(encrypting: boolean) {
   buttons.forEach(b => (b.disabled = true));
   saveBtn.disabled = true;
+  copyOutputBtn.disabled = true;
   output.value = "";
   lastEncryptedPayload = null;
-  status.textContent = "Working…";
+  setStatus(status, "Working…", "info");
   try {
     const pw = password.value;
     if (!pw) throw new Error("Enter a password.");
@@ -303,7 +349,7 @@ async function run(encrypting: boolean) {
       if (encrypting) {
         const result = await encryptVltQ(bytes, pw, salt, pqcPublicKey!);
         download(result, `${f.name}.vault`);
-        status.textContent = "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).";
+        setStatus(status, "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).", "success");
       } else {
         if (!isVltQ(bytes)) {
           throw new Error("Only VLTQ (post-quantum layered) encrypted files are accepted. Old formats are disabled.");
@@ -314,7 +360,7 @@ async function run(encrypting: boolean) {
         const result = await decryptVltQ(bytes, pw, salt, pqcSecretKey);
         const name = f.name.endsWith(".vault") ? f.name.slice(0, -6) : `decrypted-${f.name}`;
         download(result, name);
-        status.textContent = "Decrypted VLTQ file downloaded.";
+        setStatus(status, "Decrypted VLTQ file downloaded.", "success");
       }
     } else {
       if (!input.value) throw new Error("Enter some text or choose a file.");
@@ -323,9 +369,10 @@ async function run(encrypting: boolean) {
           await encryptVltQ(new TextEncoder().encode(input.value), pw, salt, pqcPublicKey!)
         );
         output.value = encryptedText;
+        copyOutputBtn.disabled = false;
         lastEncryptedPayload = encryptedText;
         saveBtn.disabled = false;
-        status.textContent = "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.";
+        setStatus(status, "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.", "success");
       } else {
         const payload = fromBase64(input.value);
         if (!isVltQ(payload)) {
@@ -335,11 +382,12 @@ async function run(encrypting: boolean) {
           throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
         }
         output.value = new TextDecoder().decode(await decryptVltQ(payload, pw, salt, pqcSecretKey));
-        status.textContent = "Decrypted (VLTQ).";
+        copyOutputBtn.disabled = false;
+        setStatus(status, "Decrypted (VLTQ).", "success");
       }
     }
   } catch (e) {
-    status.textContent = e instanceof Error ? e.message : "Something went wrong.";
+    setStatus(status, e instanceof Error ? e.message : "Something went wrong.", "error");
   } finally {
     buttons.forEach(b => (b.disabled = false));
   }
@@ -348,12 +396,22 @@ async function run(encrypting: boolean) {
 buttons[0].onclick = () => void run(true);
 buttons[1].onclick = () => void run(false);
 saveBtn.onclick = () => void saveToDb();
+copyOutputBtn.onclick = async () => {
+  if (!output.value) return;
+  try {
+    await navigator.clipboard.writeText(output.value);
+    setStatus(status, "Result copied to clipboard.", "success");
+  } catch {
+    output.select();
+    setStatus(status, "Select and press Ctrl+C to copy the result.", "warning");
+  }
+};
 genSaltBtn.onclick = () => {
   saltInput.value = generateSalt();
   updateSaltCount();
   saltInput.focus();
   saltInput.select();
-  status.textContent = "Generated 12-character plain-text salt. Save it safely — it is never stored.";
+  setStatus(status, "Generated 12-character plain-text salt. Save it safely — it is never stored.", "warning");
 };
 saltInput.oninput = updateSaltCount;
 genPqcKeysBtn.onclick = () => {
@@ -362,9 +420,12 @@ genPqcKeysBtn.onclick = () => {
     download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
     window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
     pqcPublicKey = kp.publicKey;
-    updatePqcStatus("Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!");
+    updatePqcStatus(
+      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!",
+      "warning"
+    );
   } catch (err) {
-    updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.");
+    updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.", "error");
   }
 };
 pqcPubFile.onchange = async () => {
@@ -376,11 +437,11 @@ pqcPubFile.onchange = async () => {
   }
   try {
     pqcPublicKey = parsePublicKeyJson(await chosen.text());
-    updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key loaded." : "No private key loaded."}`);
+    updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key ready." : "Load private key to decrypt."}`, "success");
   } catch (err) {
     pqcPublicKey = null;
     pqcPubFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC public key file.");
+    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC public key file.", "error");
   }
 };
 pqcKeyFile.onchange = async () => {
@@ -392,11 +453,11 @@ pqcKeyFile.onchange = async () => {
   }
   try {
     pqcSecretKey = parseSecretKeyJson(await chosen.text());
-    updatePqcStatus(`${pqcPublicKey ? "Public key loaded." : "No public key loaded."} Loaded private key "${chosen.name}".`);
+    updatePqcStatus(`${pqcPublicKey ? "Public key ready." : "Load public key to encrypt."} Loaded private key "${chosen.name}".`, "success");
   } catch (err) {
     pqcSecretKey = null;
     pqcKeyFile.value = "";
-    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC private key file.");
+    updatePqcStatus(err instanceof Error ? err.message : "Invalid PQC private key file.", "error");
   }
 };
 refreshBtn.onclick = refreshSavedList;
@@ -424,9 +485,9 @@ exportDbBtn.onclick = () => {
     const bytes = storage.exportBytes();
     const name = storage.getState().fileName || "vault.db";
     download(bytes, name);
-    settingsStatus.textContent = `Exported "${name}".`;
+    setStatus(settingsStatus, `Exported "${name}".`, "success");
   } catch (e) {
-    settingsStatus.textContent = e instanceof Error ? e.message : "Could not export database.";
+    setStatus(settingsStatus, e instanceof Error ? e.message : "Could not export database.", "error");
   }
 };
 importDbBtn.onclick = () => importDbFile.click();
@@ -452,15 +513,16 @@ $("clear").onclick = () => {
   pqcSecretKey = null;
   lastEncryptedPayload = null;
   saveBtn.disabled = true;
+  copyOutputBtn.disabled = true;
   updateSaltCount();
-  updatePqcStatus("Required for encryption and decryption. Keys stay on this device and are never stored in SQLite.");
-  status.textContent = "";
+  updatePqcStatus("Keys stay strictly on this device and are never stored in SQLite.", "info");
+  setStatus(status, "");
 };
 
 updateSaltCount();
 
 if (!window.isSecureContext) {
-  status.textContent = "Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.";
+  setStatus(status, "Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.", "error");
   buttons.forEach(b => (b.disabled = true));
   dbButtons.forEach(b => (b.disabled = true));
   dbLocation.textContent = "Unavailable (HTTPS required)";
