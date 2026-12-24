@@ -140,4 +140,19 @@ describe("Mr. Vault security & platform guardrails (mr-vault)", () => {
     assert.equal(fs.existsSync("docs/GUARDRAILS.md"), true);
     assert.equal(fs.existsSync("docs/DEPLOYMENT.md"), true);
   });
+
+  it("G-09: uses root-absolute asset URLs so nested SPA routes like /login/callback load CSS/JS", () => {
+    for (const file of ["public/index.html", "dist/index.html"]) {
+      const html = fs.readFileSync(file, "utf8");
+      const assetAttrs = [...html.matchAll(/\b(?:href|src)=["']([^"']+)["']/gi)].map((m) => m[1]);
+      for (const ref of assetAttrs) {
+        if (/^(?:https?:|data:|mailto:|#)/i.test(ref)) continue;
+        assert.equal(
+          ref.startsWith("/"),
+          true,
+          `Relative asset URL "${ref}" in ${file} breaks nested routes like /login/callback`
+        );
+      }
+    }
+  });
 });
