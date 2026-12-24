@@ -17,6 +17,7 @@ import {
   serializePublicKey,
   serializeSecretKey,
 } from "./pqc.js";
+import { createZip } from "./zip.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -67,6 +68,10 @@ const searchInput = $<HTMLInputElement>("search");
 const refreshBtn = $<HTMLButtonElement>("refresh");
 const dbStatus = $("db-status");
 const savedList = $<HTMLUListElement>("saved-list");
+const savedTabCount = $("saved-tab-count");
+const segWorkspace = document.getElementById("seg-workspace") as HTMLDetailsElement;
+const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[role="tabpanel"]'));
 const buttons = [$<HTMLButtonElement>("enc"), $<HTMLButtonElement>("dec")];
 
 // Settings elements
@@ -103,6 +108,33 @@ const api = new VaultApi(() => {
 
 type StatusTone = "info" | "success" | "warning" | "error";
 
+function activateTab(tabId: string, focusTab = false) {
+  for (const btn of tabButtons) {
+    const active = btn.id === tabId;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+    if (active && focusTab) btn.focus();
+  }
+  for (const panel of tabPanels) {
+    const controlledBy = panel.getAttribute("aria-labelledby");
+    panel.hidden = controlledBy !== tabId;
+  }
+}
+
+for (const btn of tabButtons) {
+  btn.onclick = () => activateTab(btn.id);
+  btn.onkeydown = (e) => {
+    const idx = tabButtons.indexOf(btn);
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx + 1) % tabButtons.length].id, true);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length].id, true);
+    }
+  };
+}
+
 function setStatus(el: HTMLElement, message: string, tone: StatusTone = "info") {
   el.textContent = message;
   if (message) {
@@ -128,8 +160,8 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function download(data: BlobPart, name: string) {
-  const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+function download(data: BlobPart, name: string, type = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -211,6 +243,7 @@ async function showApp(username: string) {
   signedInUser.textContent = username;
   setStatus(settingsStatus, "");
   setStatus(settingsPwStatus, "");
+  activateTab("tab-crypto");
   await Promise.all([loadSettings(), refreshSavedList()]);
 }
 
@@ -288,6 +321,9 @@ async function refreshSavedList() {
   try {
     const items = await api.list(searchInput.value);
     renderSavedList(items);
+    if (!searchInput.value.trim()) {
+      savedTabCount.textContent = String(items.length);
+    }
     setStatus(
       dbStatus,
       items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`,
@@ -329,6 +365,8 @@ async function loadRecord(id: number) {
       );
       setStatus(dbStatus, `Loaded "${record.label}" (legacy format — cannot decrypt under VLTQ-only mode).`, "warning");
     }
+    segWorkspace.open = true;
+    activateTab("tab-crypto");
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
   } catch (err) {
@@ -578,11 +616,14 @@ saltInput.oninput = updateSaltCount;
 genPqcKeysBtn.onclick = () => {
   try {
     const kp = generatePqcKeyPair();
-    download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
-    window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
+    const zipBytes = createZip([
+      { name: "vault-pqc.pub.json", data: serializePublicKey(kp.publicKey) },
+      { name: "vault-pqc.key.json", data: serializeSecretKey(kp.secretKey) },
+    ]);
+    download(zipBytes, "vault-pqc-keypair.zip", "application/zip");
     pqcPublicKey = kp.publicKey;
     updatePqcStatus(
-      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!",
+      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc-keypair.zip (contains vault-pqc.pub.json + vault-pqc.key.json). Extract it and store vault-pqc.key.json safely offline!",
       "warning"
     );
   } catch (err) {
