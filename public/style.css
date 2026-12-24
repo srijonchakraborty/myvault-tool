@@ -27,6 +27,9 @@ button.danger { background:none; color:var(--danger); border-color:var(--danger)
 button.small { padding:.35rem .75rem; font-size:.9rem; }
 button:disabled { opacity:.5; cursor:default; }
 .save-box { margin-top:.5rem; padding-top:.5rem; border-top:1px dashed var(--line); }
+.pqc-box { margin-top:1rem; padding:.75rem 1rem; background:var(--field); border:1px solid var(--line); border-radius:4px; }
+.pqc-header { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap; }
+.pqc-grid { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; margin-top:.25rem; }
 .saved { margin-top:2rem; padding-top:.5rem; border-top:1px solid var(--line); }
 .toolbar { margin:.75rem 0 .5rem; }
 .saved-list { list-style:none; margin:.75rem 0 0; padding:0; display:flex; flex-direction:column; gap:.5rem; }
@@ -42,4 +45,4 @@ button:disabled { opacity:.5; cursor:default; }
 .settings-current { margin:.5rem 0 .25rem; overflow-wrap:anywhere; }
 .settings-divider { margin:1.25rem 0 1rem; border:0; border-top:1px solid var(--line); }
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-@media (max-width:520px) { .saved-item { flex-direction:column; align-items:stretch; } .saved-actions { justify-content:flex-end; } .app-header { flex-direction:column; } }
+@media (max-width:520px) { .saved-item { flex-direction:column; align-items:stretch; } .saved-actions { justify-content:flex-end; } .app-header { flex-direction:column; } .pqc-grid { grid-template-columns:1fr; } }

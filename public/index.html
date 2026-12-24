@@ -70,6 +70,28 @@
     </div>
     <p class="hint">Plain text, not masked. Required for new encryptions (VLT2) and never embedded in the output or saved in SQLite.</p>
 
+    <section class="pqc-box" aria-labelledby="pqc-heading">
+      <div class="pqc-header">
+        <strong id="pqc-heading">Post-quantum outer layer (Hybrid ML-KEM-768 + X25519)</strong>
+        <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair</button>
+      </div>
+      <label class="checkbox-row">
+        <input id="use-pqc" type="checkbox">
+        <span>Wrap the VLT2 encrypted result with PQC outer encryption (<code>VLTQ</code>)</span>
+      </label>
+      <div class="pqc-grid">
+        <div>
+          <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, to encrypt)</label>
+          <input id="pqc-pub-file" type="file" accept=".json">
+        </div>
+        <div>
+          <label for="pqc-key-file">PQC private key (<code>.key.json</code>, to decrypt)</label>
+          <input id="pqc-key-file" type="file" accept=".json">
+        </div>
+      </div>
+      <p id="pqc-status" role="status" class="hint">Optional outer layer. Keys stay on this device and are never sent to the server or saved in SQLite.</p>
+    </section>
+
     <label for="input">Text to encrypt or decrypt</label>
     <textarea id="input" rows="6" spellcheck="false"></textarea>
 
@@ -97,7 +119,7 @@
 
     <section class="saved" aria-labelledby="saved-heading">
       <h2 id="saved-heading">Saved encryptions</h2>
-      <p class="hint">Stores only label, encryption date, and salt-free ciphertext (VLT2).</p>
+      <p class="hint">Stores only label, encryption date, and salt-free ciphertext (VLT2 or VLTQ).</p>
       <div class="toolbar">
         <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
         <button id="refresh" type="button" class="plain">Refresh</button>
