@@ -13,7 +13,7 @@ import {
 import {
   MAX_LABEL_LENGTH,
   validateLabel,
-  validateVlt2Payload,
+  validateVaultPayload,
   verifySqliteHeader,
 } from "./db.mjs";
 
@@ -408,7 +408,7 @@ export class TursoVaultStore {
   async create(label, encryption) {
     await this.ensureInitialized();
     const validLabel = validateLabel(label);
-    const validEncryption = validateVlt2Payload(encryption);
+    const validEncryption = validateVaultPayload(encryption);
     const encryptedAt = new Date(this.now()).toISOString();
     const res = await this.client.execute({
       sql: "INSERT INTO encryptions (label, encryption, encrypted_at) VALUES (?, ?, ?)",
@@ -513,7 +513,7 @@ export class TursoVaultStore {
           throw new Error("Uploaded database contains an invalid row ID.");
         }
         const label = validateLabel(String(row.label));
-        const encryption = validateVlt2Payload(String(row.encryption));
+        const encryption = validateVaultPayload(String(row.encryption));
         const encryptedAt = String(row.encrypted_at || "");
         if (!encryptedAt) {
           throw new Error("Uploaded database contains an empty encrypted_at value.");
