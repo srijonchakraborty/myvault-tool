@@ -1959,8 +1959,19 @@ function trimTrailingSlash(value) {
 
 // src/lib/blocks/config.ts
 var runtimeOverride = typeof window !== "undefined" ? window.__MR_VAULT_BLOCKS_CONFIG__ ?? {} : {};
+function resolveApiUrl() {
+  if (runtimeOverride.apiUrl) return runtimeOverride.apiUrl;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    if (host.endsWith(".slsblx.com")) {
+      return "https://blocksapi.slsblx.com";
+    }
+  }
+  return "https://blocksapi.slsblx.com";
+}
 var blocksConfig = {
-  apiUrl: runtimeOverride.apiUrl || "https://api.seliseblocks.com",
+  apiUrl: resolveApiUrl(),
+  functionsApiUrl: runtimeOverride.functionsApiUrl || "https://os.seliseblocks.com",
   xBlocksKey: runtimeOverride.xBlocksKey || "D3624fe80c197453893d2dbc478e8e76d",
   appDomain: runtimeOverride.appDomain || (typeof window !== "undefined" ? window.location.origin : "https://dxtabn-exboa.slsblx.com"),
   oidcUrl: runtimeOverride.oidcUrl || "https://iam.seliseblocks.com",
@@ -1974,20 +1985,135 @@ function getRedirectUri() {
 
 // src/lib/blocks/client.ts
 var inMemoryAccessToken;
-function setInMemoryAccessToken(token) {
-  inMemoryAccessToken = token;
+var inMemoryRefreshToken;
+var accessTokenExpiresAtMs = 0;
+var refreshInFlight = null;
+function parseJwtExpMs(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return 0;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - base64.length % 4) % 4);
+    const payload = JSON.parse(atob(padded));
+    return typeof payload.exp === "number" ? payload.exp * 1e3 : 0;
+  } catch {
+    return 0;
+  }
+}
+function setInMemoryTokens(params) {
+  inMemoryAccessToken = params.accessToken || void 0;
+  if (params.refreshToken !== void 0) {
+    inMemoryRefreshToken = params.refreshToken || void 0;
+  }
+  if (inMemoryAccessToken) {
+    const jwtExp = parseJwtExpMs(inMemoryAccessToken);
+    if (jwtExp > 0) {
+      accessTokenExpiresAtMs = jwtExp;
+    } else if (typeof params.expiresInSeconds === "number" && params.expiresInSeconds > 0) {
+      accessTokenExpiresAtMs = Date.now() + params.expiresInSeconds * 1e3;
+    } else {
+      accessTokenExpiresAtMs = Date.now() + 14 * 60 * 1e3;
+    }
+  } else {
+    accessTokenExpiresAtMs = 0;
+  }
+}
+function clearInMemoryTokens() {
+  inMemoryAccessToken = void 0;
+  inMemoryRefreshToken = void 0;
+  accessTokenExpiresAtMs = 0;
+}
+function getInMemoryAccessToken() {
+  return inMemoryAccessToken;
+}
+function getInMemoryRefreshToken() {
+  return inMemoryRefreshToken;
+}
+function readTokenField(obj, snake, camel) {
+  if (!obj || typeof obj !== "object") return void 0;
+  const rec = obj;
+  const direct = rec[snake] ?? rec[camel];
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  if (rec.data && typeof rec.data === "object") {
+    const nested = rec.data[snake] ?? rec.data[camel];
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+  }
+  return void 0;
+}
+function readNumberField(obj, snake, camel) {
+  if (!obj || typeof obj !== "object") return void 0;
+  const rec = obj;
+  const direct = rec[snake] ?? rec[camel];
+  if (typeof direct === "number" && Number.isFinite(direct)) return direct;
+  if (rec.data && typeof rec.data === "object") {
+    const nested = rec.data[snake] ?? rec.data[camel];
+    if (typeof nested === "number" && Number.isFinite(nested)) return nested;
+  }
+  return void 0;
+}
+function captureTokensFromAuthResponse(res) {
+  const accessToken = readTokenField(res, "access_token", "accessToken");
+  const refreshToken = readTokenField(res, "refresh_token", "refreshToken");
+  const expiresInSeconds = readNumberField(res, "expires_in", "expiresIn");
+  if (accessToken || refreshToken) {
+    setInMemoryTokens({
+      accessToken: accessToken ?? inMemoryAccessToken,
+      refreshToken: refreshToken ?? inMemoryRefreshToken,
+      expiresInSeconds
+    });
+    return Boolean(accessToken);
+  }
+  return false;
 }
 var blocksClient = createBlocksClient({
-  accessToken: () => inMemoryAccessToken,
+  accessToken: () => getValidAccessToken(),
   apiUrl: blocksConfig.apiUrl,
   appDomain: blocksConfig.appDomain,
   oidc: {
     clientId: blocksConfig.oidcClientId,
+    redirectUri: getRedirectUri(),
     scope: blocksConfig.oidcScope,
     url: blocksConfig.oidcUrl
   },
   xBlocksKey: blocksConfig.xBlocksKey
 });
+var functionsClient = createBlocksClient({
+  accessToken: () => getValidAccessToken(),
+  apiUrl: blocksConfig.functionsApiUrl,
+  appDomain: blocksConfig.appDomain,
+  xBlocksKey: blocksConfig.xBlocksKey
+});
+async function getValidAccessToken() {
+  if (inMemoryAccessToken && (accessTokenExpiresAtMs === 0 || Date.now() < accessTokenExpiresAtMs - 3e4)) {
+    return inMemoryAccessToken;
+  }
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+  refreshInFlight = (async () => {
+    try {
+      if (inMemoryRefreshToken) {
+        const res = await blocksClient.auth.oidc.refreshToken({
+          refreshToken: inMemoryRefreshToken
+        });
+        if (captureTokensFromAuthResponse(res)) {
+          return inMemoryAccessToken;
+        }
+      }
+      if (inMemoryAccessToken === void 0) {
+        const res = await blocksClient.auth.refresh({});
+        if (captureTokensFromAuthResponse(res)) {
+          return inMemoryAccessToken;
+        }
+      }
+    } catch {
+    } finally {
+      refreshInFlight = null;
+    }
+    return inMemoryAccessToken;
+  })();
+  return refreshInFlight;
+}
 
 // src/lib/blocks/api.ts
 var MfaRequiredError = class extends Error {
@@ -2000,7 +2126,7 @@ async function callFn(target, body, onWaking) {
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await blocksClient.logic.functions.call(target, {
+      return await functionsClient.logic.functions.call(target, {
         method: "POST",
         body
       });
@@ -2086,16 +2212,15 @@ function createVaultFunctionsApi(onWaking) {
 // src/lib/blocks/auth.ts
 function isOidcCallbackUrl() {
   const params = new URLSearchParams(window.location.search);
-  return window.location.pathname.endsWith(blocksConfig.redirectPath) || params.has("code") && params.has("state") || params.has("error");
+  const onCallbackPath = window.location.pathname.endsWith(blocksConfig.redirectPath);
+  return onCallbackPath || params.has("code") && params.has("state");
 }
 function isOidcConfigured() {
   return Boolean(blocksConfig.oidcClientId.trim());
 }
 async function startHostedLogin() {
   if (!isOidcConfigured()) {
-    throw new Error(
-      "OIDC client ID is not configured yet. Register the public PKCE client with MFA required (see docs/DEPLOYMENT.md) and set oidcClientId."
-    );
+    throw new Error("OIDC client ID is not configured.");
   }
   await blocksClient.auth.idp.redirectToProvider({
     clientId: blocksConfig.oidcClientId,
@@ -2103,20 +2228,30 @@ async function startHostedLogin() {
   });
 }
 async function completeHostedLoginCallback() {
+  const params = new URLSearchParams(window.location.search);
+  const urlErr = params.get("error_description") || params.get("error");
+  if (urlErr) {
+    window.history.replaceState({}, document.title, "/");
+    throw new Error(`SSO login failed: ${urlErr}`);
+  }
   const res = await blocksClient.auth.idp.callback(window.location.href);
-  if (res.error) {
-    throw new Error(res.error_description || res.error);
+  const errObj = res;
+  const nestedData = errObj.data && typeof errObj.data === "object" ? errObj.data : void 0;
+  const errMsg = typeof res.error_description === "string" && res.error_description || typeof res.error === "string" && res.error || typeof nestedData?.error_description === "string" && nestedData.error_description || typeof nestedData?.error === "string" && nestedData.error || "";
+  if (errMsg) {
+    window.history.replaceState({}, document.title, "/");
+    throw new Error(`SSO callback rejected: ${errMsg}`);
   }
-  const token = res.access_token || res.accessToken;
-  if (token) {
-    setInMemoryAccessToken(token);
-  }
+  const gotBearerToken = captureTokensFromAuthResponse(res);
   window.history.replaceState({}, document.title, "/");
+  return { gotBearerToken };
 }
 async function resolveCurrentSession() {
-  const authenticated = await blocksClient.auth.isAuthenticated();
+  await getValidAccessToken();
+  const hasToken = Boolean(getInMemoryAccessToken());
+  const authenticated = hasToken ? true : await blocksClient.auth.isAuthenticated();
   if (!authenticated) {
-    setInMemoryAccessToken(void 0);
+    clearInMemoryTokens();
     return null;
   }
   try {
@@ -2125,22 +2260,34 @@ async function resolveCurrentSession() {
     const email = String(me.email ?? "");
     const displayName = String(me.displayName ?? me.userName ?? me.name ?? email ?? "Vault user");
     const roles = Array.isArray(me.roles) ? me.roles.map(String) : [];
+    if (!userId && !email) {
+      return null;
+    }
     return { userId, displayName, email, roles };
   } catch {
-    const info = await blocksClient.auth.userInfo();
-    return {
-      userId: String(info.sub ?? ""),
-      displayName: String(info.name ?? info.email ?? "Vault user"),
-      email: String(info.email ?? ""),
-      roles: []
-    };
+    try {
+      const info = await blocksClient.auth.userInfo();
+      const userId = String(info.sub ?? "");
+      if (!userId && !info.email) return null;
+      return {
+        userId,
+        displayName: String(info.name ?? info.email ?? "Vault user"),
+        email: String(info.email ?? ""),
+        roles: []
+      };
+    } catch {
+      clearInMemoryTokens();
+      return null;
+    }
   }
 }
 async function signOut() {
   try {
-    await blocksClient.auth.logout({});
+    const refreshToken = getInMemoryRefreshToken();
+    await blocksClient.auth.logout(refreshToken ? { refreshToken } : {});
+  } catch {
   } finally {
-    setInMemoryAccessToken(void 0);
+    clearInMemoryTokens();
   }
 }
 
@@ -3047,11 +3194,14 @@ async function bootstrap() {
     ssoLoginBtn.disabled = true;
     return;
   }
+  let cameFromCallback = false;
   if (isOidcCallbackUrl()) {
+    cameFromCallback = true;
     setStatus(loginStatus, "Completing SELISE Blocks sign-in\u2026", "info");
     try {
       await completeHostedLoginCallback();
     } catch (err) {
+      ssoLoginBtn.disabled = false;
       setStatus(loginStatus, err instanceof Error ? err.message : "SSO callback failed.", "error");
       return;
     }
@@ -3060,7 +3210,14 @@ async function bootstrap() {
   if (!session) {
     loginView.hidden = false;
     appView.hidden = true;
-    if (!isOidcConfigured()) {
+    ssoLoginBtn.disabled = false;
+    if (cameFromCallback) {
+      setStatus(
+        loginStatus,
+        "Sign-in completed at IAM, but no active session was returned. Check that third-party/site cookies aren't blocked for slsblx.com and click Sign in again.",
+        "error"
+      );
+    } else if (!isOidcConfigured()) {
       setStatus(
         loginStatus,
         "OIDC client not yet registered for Mr. Vault (see docs/DEPLOYMENT.md Step 2). Set window.__MR_VAULT_BLOCKS_CONFIG__.oidcClientId after provisioning.",
@@ -3076,8 +3233,9 @@ async function bootstrap() {
   try {
     const mfaInfo = await api.mfaStatus();
     mfaStepUpEnabled = mfaInfo.stepUpEnabled !== false;
-  } catch {
+  } catch (err) {
     mfaStepUpEnabled = true;
+    setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
   }
   await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
 }

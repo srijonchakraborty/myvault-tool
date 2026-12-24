@@ -4,6 +4,7 @@
 
 export interface BlocksAppConfig {
   readonly apiUrl: string;
+  readonly functionsApiUrl: string;
   readonly xBlocksKey: string;
   readonly appDomain: string;
   readonly oidcUrl: string;
@@ -20,8 +21,21 @@ declare global {
 
 const runtimeOverride = typeof window !== "undefined" ? window.__MR_VAULT_BLOCKS_CONFIG__ ?? {} : {};
 
+function resolveApiUrl(): string {
+  if (runtimeOverride.apiUrl) return runtimeOverride.apiUrl;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    // Custom app domains must use blocksapi.<registrable-domain> so session cookies share the site.
+    if (host.endsWith(".slsblx.com")) {
+      return "https://blocksapi.slsblx.com";
+    }
+  }
+  return "https://blocksapi.slsblx.com";
+}
+
 export const blocksConfig: BlocksAppConfig = {
-  apiUrl: runtimeOverride.apiUrl || "https://api.seliseblocks.com",
+  apiUrl: resolveApiUrl(),
+  functionsApiUrl: runtimeOverride.functionsApiUrl || "https://os.seliseblocks.com",
   xBlocksKey: runtimeOverride.xBlocksKey || "D3624fe80c197453893d2dbc478e8e76d",
   appDomain:
     runtimeOverride.appDomain ||

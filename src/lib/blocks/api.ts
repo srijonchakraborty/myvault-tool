@@ -1,7 +1,7 @@
 // Typed RPC client calling deployed Blocks Functions through @seliseblocks/client.
 // Contains zero cryptography and zero raw fetch calls against api.seliseblocks.com.
 import { BlocksFunctionError } from "@seliseblocks/client";
-import { blocksClient } from "./client.js";
+import { functionsClient } from "./client.js";
 
 export type MfaPurpose = "file_download" | "entry_access" | "key_export" | "vault_decrypt";
 
@@ -90,7 +90,7 @@ async function callFn<T>(
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await blocksClient.logic.functions.call<T>(target, {
+      return await functionsClient.logic.functions.call<T>(target, {
         method: "POST",
         body,
       });

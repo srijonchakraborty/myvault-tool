@@ -1018,11 +1018,14 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
+  let cameFromCallback = false;
   if (isOidcCallbackUrl()) {
+    cameFromCallback = true;
     setStatus(loginStatus, "Completing SELISE Blocks sign-in…", "info");
     try {
       await completeHostedLoginCallback();
     } catch (err) {
+      ssoLoginBtn.disabled = false;
       setStatus(loginStatus, err instanceof Error ? err.message : "SSO callback failed.", "error");
       return;
     }
@@ -1032,7 +1035,14 @@ async function bootstrap(): Promise<void> {
   if (!session) {
     loginView.hidden = false;
     appView.hidden = true;
-    if (!isOidcConfigured()) {
+    ssoLoginBtn.disabled = false;
+    if (cameFromCallback) {
+      setStatus(
+        loginStatus,
+        "Sign-in completed at IAM, but no active session was returned. Check that third-party/site cookies aren't blocked for slsblx.com and click Sign in again.",
+        "error"
+      );
+    } else if (!isOidcConfigured()) {
       setStatus(
         loginStatus,
         "OIDC client not yet registered for Mr. Vault (see docs/DEPLOYMENT.md Step 2). Set window.__MR_VAULT_BLOCKS_CONFIG__.oidcClientId after provisioning.",
@@ -1049,8 +1059,9 @@ async function bootstrap(): Promise<void> {
   try {
     const mfaInfo = await api.mfaStatus();
     mfaStepUpEnabled = mfaInfo.stepUpEnabled !== false;
-  } catch {
+  } catch (err) {
     mfaStepUpEnabled = true;
+    setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
   }
   await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
 }
