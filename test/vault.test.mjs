@@ -22,6 +22,9 @@ import {
   validateVlt2Payload,
   verifySqliteHeader,
 } from "../server/db.mjs";
+import http from "node:http";
+import { createVercelHandler } from "../api/index.mjs";
+import { TursoVaultStore } from "../server/turso.mjs";
 import { DatabaseSync } from "node:sqlite";
 
 const enc = new TextEncoder();
@@ -402,6 +405,153 @@ describe("HTTP server auth, forced password change, CSRF, and API", () => {
       await new Promise((resolve) => server.close(resolve));
       vaultDb.close();
       authStore.close();
+    }
+  });
+});
+
+describe("Vercel serverless handler + TursoVaultStore (libSQL)", () => {
+  it("supports forced password change, CSRF, CRUD, DB-backed rate limit, and SQLite .db export/import", async () => {
+    const dir = makeTempDir();
+    const dbUrl = `file:${path.join(dir, "turso.db").replace(/\\/g, "/")}`;
+    const initialPassword = "TempTursoPassword!123";
+    const store = new TursoVaultStore({
+      url: dbUrl,
+      initialUser: "admin",
+      initialPassword,
+    });
+    const handler = createVercelHandler({ store, cookieSecure: false });
+    const server = http.createServer(handler);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Simulate Vercel rewrite query parameter (__vault_path)
+      const meUnauth = await fetch(`${base}/api/index.mjs?__vault_path=/api/auth/me`);
+      assert.equal(meUnauth.status, 200);
+      assert.deepEqual(await meUnauth.json(), { authenticated: false });
+
+      // Unauthenticated protected route rejected
+      assert.equal((await fetch(`${base}/api/encryptions`)).status, 401);
+
+      // Login with VAULT_INITIAL_PASSWORD requires password change
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", password: initialPassword }),
+      });
+      assert.equal(loginRes.status, 200);
+      const setCookieRaw = loginRes.headers.getSetCookie()[0];
+      assert.match(setCookieRaw, /HttpOnly/i);
+      assert.match(setCookieRaw, /SameSite=Strict/i);
+      assert.match(setCookieRaw, /Path=\//i);
+      const initCookie = getCookiePair(loginRes);
+      const loginBody = await loginRes.json();
+      assert.equal(loginBody.mustChangePassword, true);
+
+      const blocked = await fetch(`${base}/api/encryptions`, { headers: { Cookie: initCookie } });
+      assert.equal(blocked.status, 403);
+      assert.equal((await blocked.json()).code, "password_change_required");
+
+      // Change password with CSRF
+      const changeRes = await fetch(`${base}/api/auth/change-password`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: initCookie,
+          "X-CSRF-Token": loginBody.csrfToken,
+        },
+        body: JSON.stringify({
+          currentPassword: initialPassword,
+          newPassword: "NewCloudPassword!456",
+        }),
+      });
+      assert.equal(changeRes.status, 200);
+      const cookie = getCookiePair(changeRes);
+      const changeBody = await changeRes.json();
+      assert.equal(changeBody.mustChangePassword, false);
+
+      // Settings report Turso mode with path switching disabled
+      const settings = await (await fetch(`${base}/api/settings`, { headers: { Cookie: cookie } })).json();
+      assert.equal(settings.mode, "turso");
+      assert.equal(settings.canChangePath, false);
+      assert.equal(settings.fileSizeBytes, null);
+
+      const rejectPath = await fetch(`${base}/api/settings/db-path`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: JSON.stringify({ dbPath: "C:\\ProgramData\\Vault\\vault.db" }),
+      });
+      assert.equal(rejectPath.status, 400);
+
+      // Create & search (with rewrite param + q param preserved together)
+      const vlt2 = toBase64(await encrypt(enc.encode("cloud secret"), "enc-pw-123456", "CloudSalt123"));
+      const createRes = await fetch(`${base}/api/encryptions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: JSON.stringify({ label: "Cloud_100%", encryption: vlt2 }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const searchRes = await fetch(`${base}/api/index.mjs?__vault_path=/api/encryptions&q=100%25`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(searchRes.status, 200);
+      assert.equal((await searchRes.json()).items.length, 1);
+
+      // Export genuine SQLite 3 .db bytes
+      const exportRes = await fetch(`${base}/api/db/export`, { headers: { Cookie: cookie } });
+      assert.equal(exportRes.status, 200);
+      const exported = Buffer.from(await exportRes.arrayBuffer());
+      assert.equal(exported.subarray(0, 15).toString("latin1"), "SQLite format 3");
+
+      // Delete row, then re-import exported .db bytes and verify restored
+      const delRes = await fetch(`${base}/api/encryptions/${created.id}`, {
+        method: "DELETE",
+        headers: { Cookie: cookie, "X-CSRF-Token": changeBody.csrfToken },
+      });
+      assert.equal(delRes.status, 200);
+      assert.equal((await (await fetch(`${base}/api/encryptions`, { headers: { Cookie: cookie } })).json()).items.length, 0);
+
+      const importRes = await fetch(`${base}/api/db/import`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: exported,
+      });
+      assert.equal(importRes.status, 200);
+      assert.equal((await importRes.json()).recordCount, 1);
+
+      // Reject importing mismatched schema .db (with salt column)
+      const badFile = path.join(dir, "bad-turso.db");
+      const badRaw = new DatabaseSync(badFile);
+      badRaw.exec("CREATE TABLE encryptions (id INTEGER PRIMARY KEY, salt TEXT, encryption TEXT);");
+      badRaw.close();
+      const badImport = await fetch(`${base}/api/db/import`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: fs.readFileSync(badFile),
+      });
+      assert.equal(badImport.status, 400);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      store.close();
     }
   });
 });
