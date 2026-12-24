@@ -16,9 +16,12 @@ export interface AuthState {
 }
 
 export interface DbInfo {
+  mode?: "local" | "turso";
   dbPath: string;
   exists: boolean;
-  fileSizeBytes: number;
+  fileSizeBytes: number | null;
+  recordCount?: number;
+  canChangePath?: boolean;
   username?: string;
 }
 

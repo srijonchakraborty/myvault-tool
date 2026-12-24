@@ -41,6 +41,7 @@ const buttons = [$("enc"), $("dec")];
 // Settings elements
 const dbLocation = $("db-location");
 const dbSize = $("db-size");
+const dbPathControls = $("db-path-controls");
 const dbPathForm = $("db-path-form");
 const dbPathInput = $("db-path-input");
 const dbCopyCurrent = $("db-copy-current");
@@ -114,8 +115,19 @@ function showForcePasswordChange(username) {
 }
 function applyDbInfo(info) {
     dbLocation.textContent = info.dbPath;
-    dbSize.textContent = info.exists ? formatBytes(info.fileSizeBytes) : "New file";
-    dbPathInput.value = info.dbPath;
+    if (info.fileSizeBytes === null) {
+        const count = info.recordCount ?? 0;
+        dbSize.textContent = count === 1 ? "1 record" : `${count} records`;
+    }
+    else {
+        dbSize.textContent = info.exists ? formatBytes(info.fileSizeBytes) : "New file";
+    }
+    const canChange = info.canChangePath !== false;
+    dbPathControls.hidden = !canChange;
+    dbPathInput.required = canChange;
+    if (canChange) {
+        dbPathInput.value = info.dbPath;
+    }
 }
 async function showApp(username) {
     loginView.hidden = true;
@@ -416,6 +428,8 @@ searchInput.oninput = () => {
 $("clear").onclick = clearVaultFields;
 dbPathForm.onsubmit = async (e) => {
     e.preventDefault();
+    if (dbPathControls.hidden)
+        return;
     const nextPath = dbPathInput.value.trim();
     if (!nextPath) {
         settingsStatus.textContent = "Enter a physical SQLite file path.";

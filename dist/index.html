@@ -11,7 +11,7 @@
 <main>
   <section id="login-view" class="auth-card" aria-labelledby="login-heading">
     <h1 id="login-heading">Vault</h1>
-    <p class="hint">Sign in to access saved encryptions. Default username is <code>admin</code> (temporary password is in <code>C:\ProgramData\Vault\initial-admin-password.txt</code> until changed).</p>
+    <p class="hint">Sign in to access saved encryptions. Default username is <code>admin</code>.</p>
     <form id="login-form" autocomplete="off">
       <label for="login-username">Username</label>
       <input id="login-username" type="text" autocomplete="username" placeholder="admin" required>
@@ -109,19 +109,23 @@
     <details class="settings">
       <summary>Settings</summary>
       <p class="settings-current">
-        <strong>SQLite file path:</strong> <code id="db-location">Loading…</code>
+        <strong>SQLite database:</strong> <code id="db-location">Loading…</code>
         <span id="db-size" class="hint"></span>
       </p>
 
       <form id="db-path-form" autocomplete="off">
-        <label for="db-path-input">Default physical SQLite path (.db, .sqlite, or .sqlite3)</label>
-        <input id="db-path-input" type="text" spellcheck="false" placeholder="C:\ProgramData\Vault\vault.db" required>
-        <label class="checkbox-row">
-          <input id="db-copy-current" type="checkbox">
-          <span>Copy current database to the new path</span>
-        </label>
+        <div id="db-path-controls">
+          <label for="db-path-input">Default physical SQLite path (.db, .sqlite, or .sqlite3)</label>
+          <input id="db-path-input" type="text" spellcheck="false" placeholder="C:\ProgramData\Vault\vault.db" required>
+          <label class="checkbox-row">
+            <input id="db-copy-current" type="checkbox">
+            <span>Copy current database to the new path</span>
+          </label>
+          <div class="actions">
+            <button id="db-path-apply" type="submit">Apply path</button>
+          </div>
+        </div>
         <div class="actions">
-          <button id="db-path-apply" type="submit">Apply path</button>
           <button id="export-db" type="button" class="plain">Export .db</button>
           <button id="import-db" type="button" class="plain">Import .db</button>
         </div>
