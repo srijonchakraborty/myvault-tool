@@ -51,7 +51,7 @@
     <header class="app-header">
       <div>
         <h1>Vault</h1>
-        <p>Encryption happens on this device. Salt and encryption password are never sent to the server.</p>
+        <p>Encryption happens on this device using layered <strong><code>VLTQ</code></strong> (<code>VLT2</code> wrapped in Hybrid ML-KEM-768 + X25519). Only <code>VLTQ</code> is accepted.</p>
       </div>
       <div class="session-bar">
         <span class="hint">Signed in as <strong id="signed-in-user">admin</strong></span>
@@ -68,28 +68,25 @@
       <button id="gen-salt" type="button" class="plain">Generate</button>
       <span id="salt-count" class="hint" aria-live="polite">0/12</span>
     </div>
-    <p class="hint">Plain text, not masked. Required for new encryptions (VLT2) and never embedded in the output or saved in SQLite.</p>
+    <p class="hint">Plain text, not masked. Used for the inner layer inside <code>VLTQ</code> and never embedded in the output or saved in SQLite.</p>
 
     <section class="pqc-box" aria-labelledby="pqc-heading">
       <div class="pqc-header">
-        <strong id="pqc-heading">Post-quantum outer layer (Hybrid ML-KEM-768 + X25519)</strong>
+        <strong id="pqc-heading">Post-quantum outer layer — required (Hybrid ML-KEM-768 + X25519)</strong>
         <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair</button>
       </div>
-      <label class="checkbox-row">
-        <input id="use-pqc" type="checkbox">
-        <span>Wrap the VLT2 encrypted result with PQC outer encryption (<code>VLTQ</code>)</span>
-      </label>
+      <p class="hint">All encryptions wrap the <code>VLT2</code> result in <code>VLTQ</code>. Only <code>VLTQ</code> payloads can be decrypted or saved (old <code>VLT1</code>/<code>VLT2</code> formats are disabled).</p>
       <div class="pqc-grid">
         <div>
-          <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, to encrypt)</label>
+          <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, required to encrypt)</label>
           <input id="pqc-pub-file" type="file" accept=".json">
         </div>
         <div>
-          <label for="pqc-key-file">PQC private key (<code>.key.json</code>, to decrypt)</label>
+          <label for="pqc-key-file">PQC private key (<code>.key.json</code>, required to decrypt)</label>
           <input id="pqc-key-file" type="file" accept=".json">
         </div>
       </div>
-      <p id="pqc-status" role="status" class="hint">Optional outer layer. Keys stay on this device and are never sent to the server or saved in SQLite.</p>
+      <p id="pqc-status" role="status" class="hint">Required for encryption and decryption. Keys stay on this device and are never sent to the server or saved in SQLite.</p>
     </section>
 
     <label for="input">Text to encrypt or decrypt</label>
@@ -119,7 +116,7 @@
 
     <section class="saved" aria-labelledby="saved-heading">
       <h2 id="saved-heading">Saved encryptions</h2>
-      <p class="hint">Stores only label, encryption date, and salt-free ciphertext (VLT2 or VLTQ).</p>
+      <p class="hint">Stores only label, encryption date, and salt-free <code>VLTQ</code> ciphertext.</p>
       <div class="toolbar">
         <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
         <button id="refresh" type="button" class="plain">Refresh</button>

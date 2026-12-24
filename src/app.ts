@@ -2,23 +2,20 @@ import { ApiError, VaultApi, type DbInfo, type SavedSummary } from "./api.js";
 import {
   SALT_LENGTH,
   type Bytes,
-  decrypt,
-  encrypt,
   fromBase64,
   generateSalt,
-  isVlt1,
   toBase64,
   validateSalt,
 } from "./crypto.js";
 import {
+  decryptVltQ,
+  encryptVltQ,
   generatePqcKeyPair,
   isVltQ,
   parsePublicKeyJson,
   parseSecretKeyJson,
   serializePublicKey,
   serializeSecretKey,
-  unwrapWithPqc,
-  wrapWithPqc,
 } from "./pqc.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -53,7 +50,6 @@ const password = $<HTMLInputElement>("password");
 const saltInput = $<HTMLInputElement>("salt");
 const saltCount = $("salt-count");
 const genSaltBtn = $<HTMLButtonElement>("gen-salt");
-const usePqc = $<HTMLInputElement>("use-pqc");
 const genPqcKeysBtn = $<HTMLButtonElement>("gen-pqc-keys");
 const pqcPubFile = $<HTMLInputElement>("pqc-pub-file");
 const pqcKeyFile = $<HTMLInputElement>("pqc-key-file");
@@ -139,11 +135,10 @@ function clearVaultFields() {
   pqcPubFile.value = pqcKeyFile.value = "";
   pqcPublicKey = null;
   pqcSecretKey = null;
-  usePqc.checked = false;
   lastEncryptedPayload = null;
   saveBtn.disabled = true;
   updateSaltCount();
-  updatePqcStatus("Optional outer layer. Keys stay on this device and are never sent to the server or saved in SQLite.");
+  updatePqcStatus("Required for encryption and decryption. Keys stay on this device and are never sent to the server or saved in SQLite.");
   status.textContent = "";
 }
 
@@ -293,7 +288,7 @@ async function loadRecord(id: number) {
     }
     status.textContent = isWrapped
       ? `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.`
-      : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). Enter encryption password and 12-char salt, then click Decrypt.`;
+      : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`;
     dbStatus.textContent = `Loaded "${record.label}".`;
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
@@ -349,9 +344,11 @@ async function run(encrypting: boolean) {
     if (!pw) throw new Error("Enter an encryption password.");
     if (encrypting && pw.length < 12) throw new Error("Use a password of at least 12 characters.");
     const salt = saltInput.value;
-    if (encrypting) validateSalt(salt);
-    if (encrypting && usePqc.checked && !pqcPublicKey) {
-      throw new Error("Load a PQC public key (.pub.json) or generate a keypair to wrap with VLTQ.");
+    if (encrypting) {
+      validateSalt(salt);
+      if (!pqcPublicKey) {
+        throw new Error("Load a PQC public key (.pub.json) or generate a keypair. Only VLTQ encryption is allowed.");
+      }
     }
 
     const f = file.files?.[0];
@@ -359,70 +356,43 @@ async function run(encrypting: boolean) {
       if (f.size > MAX_FILE) throw new Error("Choose a file under 100 MB.");
       const bytes = new Uint8Array(await f.arrayBuffer());
       if (encrypting) {
-        // Keep exact VLT2 encryption, then optionally wrap its output in hybrid PQC (VLTQ).
-        let result = await encrypt(bytes, pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
+        const result = await encryptVltQ(bytes, pw, salt, pqcPublicKey!);
         download(result, `${f.name}.vault`);
-        status.textContent = wrapped
-          ? "Encrypted file downloaded (VLTQ wrapping VLT2; salt & PQC keys not embedded)."
-          : "Encrypted file downloaded (VLT2, salt not embedded).";
+        status.textContent = "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).";
       } else {
-        const wrapped = isVltQ(bytes);
-        let inner = bytes;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This file is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(bytes, pqcSecretKey);
+        if (!isVltQ(bytes)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted files are accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        const result = await decrypt(inner, pw, salt);
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        const result = await decryptVltQ(bytes, pw, salt, pqcSecretKey);
         const name = f.name.endsWith(".vault")
           ? f.name.slice(0, -6)
           : `decrypted-${f.name}`;
         download(result, name);
-        status.textContent = wrapped
-          ? "Decrypted VLTQ → VLT2 file downloaded."
-          : legacy
-            ? "Decrypted legacy VLT1 file."
-            : "Decrypted file downloaded.";
+        status.textContent = "Decrypted VLTQ file downloaded.";
       }
     } else {
       if (!input.value) throw new Error("Enter some text or choose a file.");
       if (encrypting) {
-        // Keep exact VLT2 encryption, then optionally wrap its output in hybrid PQC (VLTQ).
-        let result = await encrypt(new TextEncoder().encode(input.value), pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
-        const encryptedText = toBase64(result);
+        const encryptedText = toBase64(
+          await encryptVltQ(new TextEncoder().encode(input.value), pw, salt, pqcPublicKey!)
+        );
         output.value = encryptedText;
         lastEncryptedPayload = encryptedText;
         saveBtn.disabled = false;
-        status.textContent = wrapped
-          ? "Encrypted (VLTQ wrapping VLT2; salt & PQC keys not embedded). Enter a label and click Save to DB."
-          : "Encrypted (VLT2, salt not embedded). Enter a label and click Save to DB to store it.";
+        status.textContent = "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.";
       } else {
         const payload = fromBase64(input.value);
-        const wrapped = isVltQ(payload);
-        let inner = payload;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This data is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(payload, pqcSecretKey);
+        if (!isVltQ(payload)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        output.value = new TextDecoder().decode(await decrypt(inner, pw, salt));
-        status.textContent = wrapped
-          ? "Decrypted (VLTQ → VLT2)."
-          : legacy
-            ? "Decrypted (legacy VLT1 payload — cannot be stored in SQLite)."
-            : "Decrypted.";
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        output.value = new TextDecoder().decode(await decryptVltQ(payload, pw, salt, pqcSecretKey));
+        status.textContent = "Decrypted (VLTQ).";
       }
     }
   } catch (err) {
@@ -555,7 +525,6 @@ genPqcKeysBtn.onclick = () => {
     download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
     window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
     pqcPublicKey = kp.publicKey;
-    usePqc.checked = true;
     updatePqcStatus("Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!");
   } catch (err) {
     updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.");
@@ -570,7 +539,6 @@ pqcPubFile.onchange = async () => {
   }
   try {
     pqcPublicKey = parsePublicKeyJson(await chosen.text());
-    usePqc.checked = true;
     updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key loaded." : "No private key loaded."}`);
   } catch (err) {
     pqcPublicKey = null;

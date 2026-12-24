@@ -8,12 +8,13 @@ import {
   encrypt,
   fromBase64,
   generateSalt,
-  isVlt1,
   isVlt2,
   toBase64,
   validateSalt,
 } from "../dist/crypto.js";
 import {
+  decryptVltQ,
+  encryptVltQ,
   generatePqcKeyPair,
   isVltQ,
   parsePublicKeyJson,
@@ -125,7 +126,6 @@ describe("crypto (VLT2 salt-free + VLT1 legacy decrypt)", () => {
     const b64 = toBase64(payload);
 
     assert.equal(isVlt2(payload), true);
-    assert.equal(isVlt1(payload), false);
     assert.equal(dec.decode(payload.slice(0, 4)), "VLT2");
     assert.equal(payload.length, 4 + 12 + enc.encode(secret).length + 16);
     assert.equal(Buffer.from(payload).includes(salt), false);
@@ -141,13 +141,11 @@ describe("crypto (VLT2 salt-free + VLT1 legacy decrypt)", () => {
     await assert.rejects(() => decrypt(tampered, password, salt));
   });
 
-  it("keeps decrypt-only compatibility with legacy VLT1 payloads", async () => {
+  it("rejects legacy VLT1 decryption", async () => {
     const password = "legacy-password-99";
     const legacy = await makeVlt1Payload("old vault entry", password);
-    assert.equal(isVlt1(legacy), true);
     assert.equal(isVlt2(legacy), false);
-    assert.equal(dec.decode(await decrypt(legacy, password)), "old vault entry");
-    await assert.rejects(() => decrypt(legacy, "wrong-legacy-pw"));
+    await assert.rejects(() => decrypt(legacy, password));
   });
 });
 
@@ -183,20 +181,24 @@ describe("server config and SQLite DB layer (node:sqlite)", () => {
     const copiedPath = path.join(dir, "nested", "copy.db");
     const config = loadConfig({ configPath, dataDir: dir, dbPath, cookieSecure: false });
 
+    const kp = generatePqcKeyPair();
+    const vltq = toBase64(await encryptVltQ(enc.encode("hello node sqlite"), "password-12345", "SaltValue123", kp.publicKey));
     const vlt2 = toBase64(await encrypt(enc.encode("hello node sqlite"), "password-12345", "SaltValue123"));
     const vlt1 = toBase64(await makeVlt1Payload("legacy secret", "password-12345"));
     assert.throws(() => validateVlt2Payload(vlt1), /VLT1/);
+    assert.throws(() => validateVaultPayload(vlt2), /VLT2.*disabled/);
 
     const vaultDb = new ServerVaultDb(config);
     try {
-      assert.throws(() => vaultDb.create("Legacy", vlt1), /VLT1/);
-      const first = vaultDb.create("Router_100%", vlt2);
-      const second = vaultDb.create("Email backup", vlt2);
+      assert.throws(() => vaultDb.create("Legacy", vlt1), /VLT1.*disabled/);
+      assert.throws(() => vaultDb.create("Standalone VLT2", vlt2), /VLT2.*disabled/);
+      const first = vaultDb.create("Router_100%", vltq);
+      const second = vaultDb.create("Email backup", vltq);
       assert.equal(vaultDb.list().length, 2);
       assert.equal(vaultDb.list("100%").length, 1);
       assert.equal(vaultDb.list("Router_").length, 1);
       assert.equal(vaultDb.list("RouterX").length, 0);
-      assert.equal(vaultDb.get(first.id).encryption, vlt2);
+      assert.equal(vaultDb.get(first.id).encryption, vltq);
       assert.equal(vaultDb.list()[0].id, second.id);
 
       const exported = vaultDb.exportBytes();
@@ -340,7 +342,22 @@ describe("HTTP server auth, forced password change, CSRF, and API", () => {
       const settings = await (await fetch(`${base}/api/settings`, { headers: { Cookie: cookie } })).json();
       assert.equal(settings.dbPath, path.resolve(dbPath));
 
-      const vlt2 = toBase64(await encrypt(enc.encode("secret api payload"), "enc-password-123", "PlainSalt123"));
+      const apiKp = generatePqcKeyPair();
+      const vltqApi = toBase64(
+        await encryptVltQ(enc.encode("secret api payload"), "enc-password-123", "PlainSalt123", apiKp.publicKey)
+      );
+      const vlt2Api = toBase64(await encrypt(enc.encode("secret api payload"), "enc-password-123", "PlainSalt123"));
+      const rejectVlt2 = await fetch(`${base}/api/encryptions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: JSON.stringify({ label: "Rejected VLT2", encryption: vlt2Api }),
+      });
+      assert.equal(rejectVlt2.status, 400);
+
       const createRes = await fetch(`${base}/api/encryptions`, {
         method: "POST",
         headers: {
@@ -348,7 +365,7 @@ describe("HTTP server auth, forced password change, CSRF, and API", () => {
           Cookie: cookie,
           "X-CSRF-Token": changeBody.csrfToken,
         },
-        body: JSON.stringify({ label: "API Entry", encryption: vlt2 }),
+        body: JSON.stringify({ label: "API Entry", encryption: vltqApi }),
       });
       assert.equal(createRes.status, 201);
       const created = await createRes.json();
@@ -359,7 +376,7 @@ describe("HTTP server auth, forced password change, CSRF, and API", () => {
       const loaded = await (
         await fetch(`${base}/api/encryptions/${created.id}`, { headers: { Cookie: cookie } })
       ).json();
-      assert.equal(loaded.encryption, vlt2);
+      assert.equal(loaded.encryption, vltqApi);
 
       // Export DB returns SQLite 3 bytes
       const exportRes = await fetch(`${base}/api/db/export`, { headers: { Cookie: cookie } });
@@ -500,7 +517,22 @@ describe("Vercel serverless handler + TursoVaultStore (libSQL)", () => {
       assert.equal(rejectPath.status, 400);
 
       // Create & search (with rewrite param + q param preserved together)
-      const vlt2 = toBase64(await encrypt(enc.encode("cloud secret"), "enc-pw-123456", "CloudSalt123"));
+      const tursoKp = generatePqcKeyPair();
+      const vltqTurso = toBase64(
+        await encryptVltQ(enc.encode("cloud secret"), "enc-pw-123456", "CloudSalt123", tursoKp.publicKey)
+      );
+      const vlt2Turso = toBase64(await encrypt(enc.encode("cloud secret"), "enc-pw-123456", "CloudSalt123"));
+      const rejectTursoVlt2 = await fetch(`${base}/api/encryptions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: JSON.stringify({ label: "Rejected VLT2", encryption: vlt2Turso }),
+      });
+      assert.equal(rejectTursoVlt2.status, 400);
+
       const createRes = await fetch(`${base}/api/encryptions`, {
         method: "POST",
         headers: {
@@ -508,7 +540,7 @@ describe("Vercel serverless handler + TursoVaultStore (libSQL)", () => {
           Cookie: cookie,
           "X-CSRF-Token": changeBody.csrfToken,
         },
-        body: JSON.stringify({ label: "Cloud_100%", encryption: vlt2 }),
+        body: JSON.stringify({ label: "Cloud_100%", encryption: vltqTurso }),
       });
       assert.equal(createRes.status, 201);
       const created = await createRes.json();
@@ -663,7 +695,12 @@ describe("post-quantum outer layer (VLTQ hybrid ML-KEM-768 + X25519)", () => {
     badVer[4] = 99;
     assert.throws(() => validateVaultPayload(toBase64(badVer)), /Unsupported VLTQ/);
 
-    // Local ServerVaultDb accepts both VLTQ and VLT2
+    // Reject standalone VLT2 in decryptVltQ and ServerVaultDb
+    await assert.rejects(() => decryptVltQ(innerVlt2, password, salt, kp.secretKey), /VLTQ/);
+    assert.throws(() => validateVaultPayload(toBase64(innerVlt2)), /VLT2.*disabled/);
+    assert.throws(() => validateVaultPayload(toBase64(vlt1)), /VLT1.*disabled/);
+
+    // Local ServerVaultDb accepts VLTQ and rejects standalone VLT2
     const dir = makeTempDir();
     const cfg = loadConfig({
       configPath: path.join(dir, "config.json"),
@@ -674,9 +711,8 @@ describe("post-quantum outer layer (VLTQ hybrid ML-KEM-768 + X25519)", () => {
     const db = new ServerVaultDb(cfg);
     try {
       const savedQ = db.create("PQC Entry", wrappedB64);
-      const saved2 = db.create("VLT2 Entry", toBase64(innerVlt2));
       assert.equal(db.get(savedQ.id).encryption, wrappedB64);
-      assert.equal(db.get(saved2.id).encryption, toBase64(innerVlt2));
+      assert.throws(() => db.create("VLT2 Entry", toBase64(innerVlt2)), /VLT2.*disabled/);
     } finally {
       db.close();
     }

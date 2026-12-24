@@ -3870,14 +3870,72 @@ var ml_kem768_x25519 = /* @__PURE__ */ (() => combineKEMS(
 // src/crypto.ts
 var encoder = new TextEncoder();
 var MAGIC_V2 = encoder.encode("VLT2");
-var MAGIC_V1 = encoder.encode("VLT1");
-var V1_SALT = 16;
+var ITERATIONS = 6e5;
+var SALT_LENGTH = 12;
 var IV = 12;
 var TAG = 16;
 var HEADER_V2 = MAGIC_V2.length + IV;
-var HEADER_V1 = MAGIC_V1.length + V1_SALT + IV;
+var PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
+function validateSalt(salt) {
+  if (!salt)
+    throw new Error(`Enter the ${SALT_LENGTH}-character salt.`);
+  if (!PLAIN_TEXT_SALT_RE.test(salt))
+    throw new Error(`Salt must be exactly ${SALT_LENGTH} plain-text characters (printable ASCII).`);
+  return encoder.encode(salt);
+}
 function isVlt2(payload) {
   return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
+}
+async function deriveKey(password, salt) {
+  const material = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(password.normalize("NFC")),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+async function encrypt(data, password, salt) {
+  const saltBytes = validateSalt(salt);
+  const header = new Uint8Array(HEADER_V2);
+  header.set(MAGIC_V2);
+  crypto.getRandomValues(header.subarray(MAGIC_V2.length));
+  const iv = header.slice(MAGIC_V2.length);
+  const key = await deriveKey(password, saltBytes);
+  const body = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: header },
+    key,
+    data
+  ));
+  const out = new Uint8Array(HEADER_V2 + body.length);
+  out.set(header);
+  out.set(body, HEADER_V2);
+  return out;
+}
+async function decrypt(payload, password, salt = "") {
+  if (isVlt2(payload)) {
+    const saltBytes = validateSalt(salt);
+    const header = payload.slice(0, HEADER_V2);
+    const iv = header.slice(MAGIC_V2.length);
+    const key = await deriveKey(password, saltBytes);
+    try {
+      return new Uint8Array(await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: header },
+        key,
+        payload.slice(HEADER_V2)
+      ));
+    } catch {
+      throw new Error("Wrong password, wrong salt, or the data was altered.");
+    }
+  }
+  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
 }
 function toBase64(bytes) {
   let s = "";
@@ -4093,6 +4151,17 @@ async function unwrapWithPqc(payload, secretKey) {
   }
   return inner;
 }
+async function encryptVltQ(data, password, salt, publicKey) {
+  const innerVlt2 = await encrypt(data, password, salt);
+  return wrapWithPqc(innerVlt2, publicKey);
+}
+async function decryptVltQ(payload, password, salt, secretKey) {
+  if (!isVltQ(payload)) {
+    throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
+  }
+  const innerVlt2 = await unwrapWithPqc(payload, secretKey);
+  return decrypt(innerVlt2, password, salt);
+}
 export {
   VLTQ_SUITE_ID,
   VLTQ_SUITE_NAME,
@@ -4100,6 +4169,8 @@ export {
   XWING_CIPHERTEXT_LEN,
   XWING_PUBLIC_KEY_LEN,
   XWING_SECRET_KEY_LEN,
+  decryptVltQ,
+  encryptVltQ,
   generatePqcKeyPair,
   isVltQ,
   parsePublicKeyJson,
