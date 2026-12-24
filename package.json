@@ -1,0 +1,16 @@
+{
+  "name": "iis-vault",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist/vendor',{recursive:true,force:true}); fs.cpSync('public','dist',{recursive:true}); fs.mkdirSync('dist/vendor',{recursive:true}); for (const f of ['sql-wasm-browser.js','sql-wasm-browser.wasm']) fs.copyFileSync('node_modules/sql.js/dist/'+f,'dist/vendor/'+f);\"",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}
