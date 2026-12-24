@@ -121,7 +121,15 @@ export class ServerVaultDb {
   getInfo() {
     const exists = fs.existsSync(this.dbPath);
     const fileSizeBytes = exists ? fs.statSync(this.dbPath).size : 0;
-    return { dbPath: this.dbPath, exists, fileSizeBytes };
+    const row = this.db.prepare("SELECT COUNT(*) AS cnt FROM encryptions").get();
+    return {
+      mode: "local",
+      dbPath: this.dbPath,
+      exists,
+      fileSizeBytes,
+      recordCount: Number(row?.cnt ?? 0),
+      canChangePath: true,
+    };
   }
 
   list(query = "") {

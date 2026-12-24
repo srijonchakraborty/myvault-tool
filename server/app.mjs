@@ -443,9 +443,12 @@ export function createVaultServer({ config, authStore, vaultDb, log = () => {} }
         const result = vaultDb.importBytes(raw);
         log(`Imported SQLite database into ${result.dbPath}`);
         return sendJson(res, 200, {
+          mode: result.mode,
           dbPath: result.dbPath,
           exists: result.exists,
           fileSizeBytes: result.fileSizeBytes,
+          recordCount: result.recordCount,
+          canChangePath: result.canChangePath,
         });
       } catch (err) {
         return sendJson(res, 400, {
