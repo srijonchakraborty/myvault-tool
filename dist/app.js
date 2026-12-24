@@ -2235,9 +2235,14 @@ async function completeHostedLoginCallback() {
     throw new Error(`SSO login failed: ${urlErr}`);
   }
   const res = await blocksClient.auth.idp.callback(window.location.href);
-  const errObj = res;
+  const raw = res;
+  if (typeof raw === "string" && raw.trim()) {
+    window.history.replaceState({}, document.title, "/");
+    throw new Error(`SSO callback returned an unexpected response: ${raw.slice(0, 200)}`);
+  }
+  const errObj = raw && typeof raw === "object" ? raw : {};
   const nestedData = errObj.data && typeof errObj.data === "object" ? errObj.data : void 0;
-  const errMsg = typeof res.error_description === "string" && res.error_description || typeof res.error === "string" && res.error || typeof nestedData?.error_description === "string" && nestedData.error_description || typeof nestedData?.error === "string" && nestedData.error || "";
+  const errMsg = typeof errObj.error_description === "string" && errObj.error_description || typeof errObj.error === "string" && errObj.error || typeof nestedData?.error_description === "string" && nestedData.error_description || typeof nestedData?.error === "string" && nestedData.error || errObj.isSuccess === false && typeof errObj.message === "string" && errObj.message || "";
   if (errMsg) {
     window.history.replaceState({}, document.title, "/");
     throw new Error(`SSO callback rejected: ${errMsg}`);
@@ -2245,6 +2250,27 @@ async function completeHostedLoginCallback() {
   const gotBearerToken = captureTokensFromAuthResponse(res);
   window.history.replaceState({}, document.title, "/");
   return { gotBearerToken };
+}
+function extractRoles(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (value && typeof value === "object") {
+    return Object.values(value).flatMap((v) => Array.isArray(v) ? v.map(String) : []);
+  }
+  return [];
+}
+function userFromIamRecord(me) {
+  if (!me || typeof me !== "object") return null;
+  const envelope = me;
+  const rec = envelope.data && typeof envelope.data === "object" ? envelope.data : envelope;
+  const userId = String(rec.itemId ?? rec.userId ?? rec.id ?? "").trim();
+  const email = String(rec.email ?? "").trim();
+  const fullName = [rec.firstName, rec.lastName].filter((part) => typeof part === "string" && part.trim().length > 0).map((part) => part.trim()).join(" ");
+  const displayName = String(
+    typeof rec.displayName === "string" && rec.displayName.trim() || fullName || typeof rec.userName === "string" && rec.userName.trim() || typeof rec.name === "string" && rec.name.trim() || email || "Vault user"
+  );
+  const roles = extractRoles(rec.roles);
+  if (!userId && !email) return null;
+  return { userId, displayName, email, roles };
 }
 async function resolveCurrentSession() {
   await getValidAccessToken();
@@ -2256,29 +2282,29 @@ async function resolveCurrentSession() {
   }
   try {
     const me = await blocksClient.iam.me();
-    const userId = String(me.itemId ?? me.userId ?? me.id ?? "");
-    const email = String(me.email ?? "");
-    const displayName = String(me.displayName ?? me.userName ?? me.name ?? email ?? "Vault user");
-    const roles = Array.isArray(me.roles) ? me.roles.map(String) : [];
-    if (!userId && !email) {
-      return null;
-    }
-    return { userId, displayName, email, roles };
+    const parsed = userFromIamRecord(me);
+    if (parsed) return parsed;
   } catch {
-    try {
-      const info = await blocksClient.auth.userInfo();
-      const userId = String(info.sub ?? "");
-      if (!userId && !info.email) return null;
-      return {
-        userId,
-        displayName: String(info.name ?? info.email ?? "Vault user"),
-        email: String(info.email ?? ""),
-        roles: []
-      };
-    } catch {
+  }
+  try {
+    const info = await blocksClient.auth.userInfo();
+    const userId = String(info.sub ?? "").trim();
+    const email = String(info.email ?? "").trim();
+    if (!userId && !email) {
       clearInMemoryTokens();
       return null;
     }
+    return {
+      userId,
+      displayName: String(
+        typeof info.name === "string" && info.name.trim() || email || "Vault user"
+      ),
+      email,
+      roles: []
+    };
+  } catch {
+    clearInMemoryTokens();
+    return null;
   }
 }
 async function signOut() {
@@ -3195,11 +3221,13 @@ async function bootstrap() {
     return;
   }
   let cameFromCallback = false;
+  let callbackGotBearerToken = false;
   if (isOidcCallbackUrl()) {
     cameFromCallback = true;
     setStatus(loginStatus, "Completing SELISE Blocks sign-in\u2026", "info");
     try {
-      await completeHostedLoginCallback();
+      const cb = await completeHostedLoginCallback();
+      callbackGotBearerToken = cb.gotBearerToken;
     } catch (err) {
       ssoLoginBtn.disabled = false;
       setStatus(loginStatus, err instanceof Error ? err.message : "SSO callback failed.", "error");
@@ -3212,9 +3240,10 @@ async function bootstrap() {
     appView.hidden = true;
     ssoLoginBtn.disabled = false;
     if (cameFromCallback) {
+      const reason = callbackGotBearerToken ? "IAM returned a token, but loading your user profile failed." : "IAM returned no bearer token or active session cookie. Check that third-party/site cookies aren't blocked for slsblx.com.";
       setStatus(
         loginStatus,
-        "Sign-in completed at IAM, but no active session was returned. Check that third-party/site cookies aren't blocked for slsblx.com and click Sign in again.",
+        `Sign-in completed at IAM, but no active session could be established. ${reason} Click Sign in again to retry.`,
         "error"
       );
     } else if (!isOidcConfigured()) {

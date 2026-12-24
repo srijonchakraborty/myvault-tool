@@ -1019,11 +1019,13 @@ async function bootstrap(): Promise<void> {
   }
 
   let cameFromCallback = false;
+  let callbackGotBearerToken = false;
   if (isOidcCallbackUrl()) {
     cameFromCallback = true;
     setStatus(loginStatus, "Completing SELISE Blocks sign-in…", "info");
     try {
-      await completeHostedLoginCallback();
+      const cb = await completeHostedLoginCallback();
+      callbackGotBearerToken = cb.gotBearerToken;
     } catch (err) {
       ssoLoginBtn.disabled = false;
       setStatus(loginStatus, err instanceof Error ? err.message : "SSO callback failed.", "error");
@@ -1037,9 +1039,12 @@ async function bootstrap(): Promise<void> {
     appView.hidden = true;
     ssoLoginBtn.disabled = false;
     if (cameFromCallback) {
+      const reason = callbackGotBearerToken
+        ? "IAM returned a token, but loading your user profile failed."
+        : "IAM returned no bearer token or active session cookie. Check that third-party/site cookies aren't blocked for slsblx.com.";
       setStatus(
         loginStatus,
-        "Sign-in completed at IAM, but no active session was returned. Check that third-party/site cookies aren't blocked for slsblx.com and click Sign in again.",
+        `Sign-in completed at IAM, but no active session could be established. ${reason} Click Sign in again to retry.`,
         "error"
       );
     } else if (!isOidcConfigured()) {
