@@ -1,11 +1,9 @@
 const encoder = new TextEncoder();
 const MAGIC_V2 = encoder.encode("VLT2");
-const MAGIC_V1 = encoder.encode("VLT1");
 const ITERATIONS = 6e5;
 const SALT_LENGTH = 12;
-const V1_SALT = 16, IV = 12, TAG = 16;
+const IV = 12, TAG = 16;
 const HEADER_V2 = MAGIC_V2.length + IV;
-const HEADER_V1 = MAGIC_V1.length + V1_SALT + IV;
 const PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
 const SALT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 function validateSalt(salt) {
@@ -29,9 +27,6 @@ function generateSalt() {
 }
 function isVlt2(payload) {
   return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
-}
-function isVlt1(payload) {
-  return payload.length >= HEADER_V1 + TAG && MAGIC_V1.every((b, i) => payload[i] === b);
 }
 async function deriveKey(password, salt) {
   const material = await crypto.subtle.importKey(
@@ -82,22 +77,7 @@ async function decrypt(payload, password, salt = "") {
       throw new Error("Wrong password, wrong salt, or the data was altered.");
     }
   }
-  if (isVlt1(payload)) {
-    const header = payload.slice(0, HEADER_V1);
-    const saltBytes = header.slice(MAGIC_V1.length, MAGIC_V1.length + V1_SALT);
-    const iv = header.slice(MAGIC_V1.length + V1_SALT);
-    const key = await deriveKey(password, saltBytes);
-    try {
-      return new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header },
-        key,
-        payload.slice(HEADER_V1)
-      ));
-    } catch {
-      throw new Error("Wrong password, or the data was altered.");
-    }
-  }
-  throw new Error("This is not data encrypted by this app.");
+  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
 }
 function toBase64(bytes) {
   let s = "";
@@ -118,7 +98,6 @@ export {
   encrypt,
   fromBase64,
   generateSalt,
-  isVlt1,
   isVlt2,
   toBase64,
   validateSalt

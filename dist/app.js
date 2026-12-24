@@ -1,14 +1,11 @@
 // src/crypto.ts
 var encoder = new TextEncoder();
 var MAGIC_V2 = encoder.encode("VLT2");
-var MAGIC_V1 = encoder.encode("VLT1");
 var ITERATIONS = 6e5;
 var SALT_LENGTH = 12;
-var V1_SALT = 16;
 var IV = 12;
 var TAG = 16;
 var HEADER_V2 = MAGIC_V2.length + IV;
-var HEADER_V1 = MAGIC_V1.length + V1_SALT + IV;
 var PLAIN_TEXT_SALT_RE = /^[\x20-\x7E]{12}$/;
 var SALT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 function validateSalt(salt) {
@@ -32,9 +29,6 @@ function generateSalt() {
 }
 function isVlt2(payload) {
   return payload.length >= HEADER_V2 + TAG && MAGIC_V2.every((b, i) => payload[i] === b);
-}
-function isVlt1(payload) {
-  return payload.length >= HEADER_V1 + TAG && MAGIC_V1.every((b, i) => payload[i] === b);
 }
 async function deriveKey(password2, salt) {
   const material = await crypto.subtle.importKey(
@@ -85,22 +79,7 @@ async function decrypt(payload, password2, salt = "") {
       throw new Error("Wrong password, wrong salt, or the data was altered.");
     }
   }
-  if (isVlt1(payload)) {
-    const header = payload.slice(0, HEADER_V1);
-    const saltBytes = header.slice(MAGIC_V1.length, MAGIC_V1.length + V1_SALT);
-    const iv = header.slice(MAGIC_V1.length + V1_SALT);
-    const key = await deriveKey(password2, saltBytes);
-    try {
-      return new Uint8Array(await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData: header },
-        key,
-        payload.slice(HEADER_V1)
-      ));
-    } catch {
-      throw new Error("Wrong password, or the data was altered.");
-    }
-  }
-  throw new Error("This is not data encrypted by this app.");
+  throw new Error("Only VLT2 payloads inside VLTQ are accepted.");
 }
 function toBase64(bytes) {
   let s = "";
@@ -4185,6 +4164,17 @@ async function unwrapWithPqc(payload, secretKey) {
   }
   return inner;
 }
+async function encryptVltQ(data, password2, salt, publicKey) {
+  const innerVlt2 = await encrypt(data, password2, salt);
+  return wrapWithPqc(innerVlt2, publicKey);
+}
+async function decryptVltQ(payload, password2, salt, secretKey) {
+  if (!isVltQ(payload)) {
+    throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
+  }
+  const innerVlt2 = await unwrapWithPqc(payload, secretKey);
+  return decrypt(innerVlt2, password2, salt);
+}
 
 // src/db.ts
 var MAX_LABEL_LENGTH = 200;
@@ -4232,9 +4222,11 @@ function validateVaultPayload(encryption) {
     throw new Error("Encrypted payload is not valid canonical Base64.");
   const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
   if (magic === "VLT1")
-    throw new Error("Legacy VLT1 payloads embed a salt and cannot be stored in SQLite.");
+    throw new Error("Legacy VLT1 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
+  if (magic === "VLT2")
+    throw new Error("Standalone VLT2 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
   if (magic === "VLT3")
-    throw new Error("Legacy VLT3 payloads cannot be stored in the new schema.");
+    throw new Error("Legacy VLT3 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
   if (magic === "VLTQ") {
     if (bytes.length < MIN_VLTQ_BYTES)
       throw new Error("Truncated VLTQ post-quantum encrypted payload.");
@@ -4245,9 +4237,7 @@ function validateVaultPayload(encryption) {
       throw new Error("Unsupported VLTQ version or cipher suite.");
     return compact;
   }
-  if (magic === "VLT2" && bytes.length >= MIN_VLT2_BYTES)
-    return compact;
-  throw new Error("Only VLT2 or VLTQ salt-free encrypted payloads can be stored.");
+  throw new Error("Only VLTQ (post-quantum layered) salt-free encrypted payloads can be stored.");
 }
 function verifySqliteBytes(bytes) {
   if (bytes.length === 0) return;
@@ -4656,7 +4646,6 @@ var password = $("password");
 var saltInput = $("salt");
 var saltCount = $("salt-count");
 var genSaltBtn = $("gen-salt");
-var usePqc = $("use-pqc");
 var genPqcKeysBtn = $("gen-pqc-keys");
 var pqcPubFile = $("pqc-pub-file");
 var pqcKeyFile = $("pqc-key-file");
@@ -4802,7 +4791,7 @@ function loadRecord(id) {
     } catch {
       isWrapped = false;
     }
-    status.textContent = isWrapped ? `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.` : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). Enter password and 12-char salt, then click Decrypt.`;
+    status.textContent = isWrapped ? `Loaded "${record.label}" (${formatDate(record.encrypted_at)}, VLTQ). Load your PQC private key, enter password and 12-char salt, then click Decrypt.` : `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). This entry is not VLTQ; only VLTQ decryption is allowed.`;
     dbStatus.textContent = `Loaded "${record.label}".`;
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
@@ -4887,63 +4876,52 @@ async function run(encrypting) {
     if (!pw) throw new Error("Enter a password.");
     if (encrypting && pw.length < 12) throw new Error("Use a password of at least 12 characters.");
     const salt = saltInput.value;
-    if (encrypting) validateSalt(salt);
-    if (encrypting && usePqc.checked && !pqcPublicKey) {
-      throw new Error("Load a PQC public key (.pub.json) or generate a keypair to wrap with VLTQ.");
+    if (encrypting) {
+      validateSalt(salt);
+      if (!pqcPublicKey) {
+        throw new Error("Load a PQC public key (.pub.json) or generate a keypair. Only VLTQ encryption is allowed.");
+      }
     }
     const f = file.files?.[0];
     if (f) {
       if (f.size > MAX_FILE) throw new Error("Choose a file under 100 MB.");
       const bytes = new Uint8Array(await f.arrayBuffer());
       if (encrypting) {
-        let result = await encrypt(bytes, pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
+        const result = await encryptVltQ(bytes, pw, salt, pqcPublicKey);
         download(result, `${f.name}.vault`);
-        status.textContent = wrapped ? "Encrypted file downloaded (VLTQ wrapping VLT2; salt & PQC keys not embedded)." : "Encrypted file downloaded (VLT2, salt not embedded).";
+        status.textContent = "Encrypted file downloaded (VLTQ; salt & PQC keys not embedded).";
       } else {
-        const wrapped = isVltQ(bytes);
-        let inner = bytes;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This file is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(bytes, pqcSecretKey);
+        if (!isVltQ(bytes)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted files are accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        const result = await decrypt(inner, pw, salt);
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        const result = await decryptVltQ(bytes, pw, salt, pqcSecretKey);
         const name = f.name.endsWith(".vault") ? f.name.slice(0, -6) : `decrypted-${f.name}`;
         download(result, name);
-        status.textContent = wrapped ? "Decrypted VLTQ \u2192 VLT2 file downloaded." : legacy ? "Decrypted legacy VLT1 file." : "Decrypted file downloaded.";
+        status.textContent = "Decrypted VLTQ file downloaded.";
       }
     } else {
       if (!input.value) throw new Error("Enter some text or choose a file.");
       if (encrypting) {
-        let result = await encrypt(new TextEncoder().encode(input.value), pw, salt);
-        const wrapped = usePqc.checked && pqcPublicKey !== null;
-        if (wrapped && pqcPublicKey) {
-          result = await wrapWithPqc(result, pqcPublicKey);
-        }
-        const encryptedText = toBase64(result);
+        const encryptedText = toBase64(
+          await encryptVltQ(new TextEncoder().encode(input.value), pw, salt, pqcPublicKey)
+        );
         output.value = encryptedText;
         lastEncryptedPayload = encryptedText;
         saveBtn.disabled = false;
-        status.textContent = wrapped ? "Encrypted (VLTQ wrapping VLT2; salt & PQC keys not embedded). Enter a label and click Save to DB." : "Encrypted (VLT2, salt not embedded). Enter a label and click Save to DB to store it.";
+        status.textContent = "Encrypted (VLTQ; salt & PQC keys not embedded). Enter a label and click Save to DB.";
       } else {
         const payload = fromBase64(input.value);
-        const wrapped = isVltQ(payload);
-        let inner = payload;
-        if (wrapped) {
-          if (!pqcSecretKey) {
-            throw new Error("This data is wrapped with VLTQ. Load your PQC private key (.key.json) first.");
-          }
-          inner = await unwrapWithPqc(payload, pqcSecretKey);
+        if (!isVltQ(payload)) {
+          throw new Error("Only VLTQ (post-quantum layered) encrypted data is accepted. Old formats are disabled.");
         }
-        const legacy = !wrapped && isVlt1(inner);
-        output.value = new TextDecoder().decode(await decrypt(inner, pw, salt));
-        status.textContent = wrapped ? "Decrypted (VLTQ \u2192 VLT2)." : legacy ? "Decrypted (legacy VLT1 payload \u2014 cannot be stored in SQLite)." : "Decrypted.";
+        if (!pqcSecretKey) {
+          throw new Error("Load your PQC private key (.key.json) to decrypt VLTQ data.");
+        }
+        output.value = new TextDecoder().decode(await decryptVltQ(payload, pw, salt, pqcSecretKey));
+        status.textContent = "Decrypted (VLTQ).";
       }
     }
   } catch (e) {
@@ -4969,7 +4947,6 @@ genPqcKeysBtn.onclick = () => {
     download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
     window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
     pqcPublicKey = kp.publicKey;
-    usePqc.checked = true;
     updatePqcStatus("Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!");
   } catch (err) {
     updatePqcStatus(err instanceof Error ? err.message : "Could not generate PQC keypair.");
@@ -4984,7 +4961,6 @@ pqcPubFile.onchange = async () => {
   }
   try {
     pqcPublicKey = parsePublicKeyJson(await chosen.text());
-    usePqc.checked = true;
     updatePqcStatus(`Loaded public key "${chosen.name}". ${pqcSecretKey ? "Private key loaded." : "No private key loaded."}`);
   } catch (err) {
     pqcPublicKey = null;
@@ -5054,11 +5030,10 @@ $("clear").onclick = () => {
   pqcPubFile.value = pqcKeyFile.value = "";
   pqcPublicKey = null;
   pqcSecretKey = null;
-  usePqc.checked = false;
   lastEncryptedPayload = null;
   saveBtn.disabled = true;
   updateSaltCount();
-  updatePqcStatus("Optional outer layer. Keys stay on this device and are never stored in SQLite.");
+  updatePqcStatus("Required for encryption and decryption. Keys stay on this device and are never stored in SQLite.");
   status.textContent = "";
 };
 updateSaltCount();

@@ -66,9 +66,11 @@ function validateVaultPayload(encryption) {
     throw new Error("Encrypted payload is not valid canonical Base64.");
   const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
   if (magic === "VLT1")
-    throw new Error("Legacy VLT1 payloads embed a salt and cannot be stored in SQLite.");
+    throw new Error("Legacy VLT1 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
+  if (magic === "VLT2")
+    throw new Error("Standalone VLT2 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
   if (magic === "VLT3")
-    throw new Error("Legacy VLT3 payloads cannot be stored in the new schema.");
+    throw new Error("Legacy VLT3 payloads are disabled. Only VLTQ (post-quantum layered) payloads are allowed.");
   if (magic === "VLTQ") {
     if (bytes.length < MIN_VLTQ_BYTES)
       throw new Error("Truncated VLTQ post-quantum encrypted payload.");
@@ -79,9 +81,7 @@ function validateVaultPayload(encryption) {
       throw new Error("Unsupported VLTQ version or cipher suite.");
     return compact;
   }
-  if (magic === "VLT2" && bytes.length >= MIN_VLT2_BYTES)
-    return compact;
-  throw new Error("Only VLT2 or VLTQ salt-free encrypted payloads can be stored.");
+  throw new Error("Only VLTQ (post-quantum layered) salt-free encrypted payloads can be stored.");
 }
 function verifySqliteBytes(bytes) {
   if (bytes.length === 0) return;
