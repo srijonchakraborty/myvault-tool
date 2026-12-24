@@ -13,12 +13,23 @@ import {
   toBase64,
   validateSalt,
 } from "../dist/crypto.js";
+import {
+  generatePqcKeyPair,
+  isVltQ,
+  parsePublicKeyJson,
+  parseSecretKeyJson,
+  serializePublicKey,
+  serializeSecretKey,
+  unwrapWithPqc,
+  wrapWithPqc,
+} from "../dist/pqc.js";
 import { createVaultServer } from "../server/app.mjs";
 import { AuthStore } from "../server/auth.mjs";
 import { loadConfig, validateDbPath } from "../server/config.mjs";
 import {
   ServerVaultDb,
   validateLabel,
+  validateVaultPayload,
   validateVlt2Payload,
   verifySqliteHeader,
 } from "../server/db.mjs";
@@ -549,9 +560,125 @@ describe("Vercel serverless handler + TursoVaultStore (libSQL)", () => {
         body: fs.readFileSync(badFile),
       });
       assert.equal(badImport.status, 400);
+
+      // Save, fetch, unwrap, and decrypt a VLTQ payload through TursoVaultStore
+      const kp = generatePqcKeyPair();
+      const vlt2ForTurso = toBase64(await encrypt(enc.encode("pqc turso secret"), "enc-pw-123456", "CloudSalt123"));
+      const vltqBytes = await wrapWithPqc(fromBase64(vlt2ForTurso), kp.publicKey);
+      const vltqB64 = toBase64(vltqBytes);
+      const pqcCreate = await fetch(`${base}/api/encryptions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": changeBody.csrfToken,
+        },
+        body: JSON.stringify({ label: "PQC Cloud", encryption: vltqB64 }),
+      });
+      assert.equal(pqcCreate.status, 201);
+      const pqcCreated = await pqcCreate.json();
+      const pqcLoaded = await (
+        await fetch(`${base}/api/encryptions/${pqcCreated.id}`, { headers: { Cookie: cookie } })
+      ).json();
+      assert.equal(pqcLoaded.encryption, vltqB64);
+      const unwrappedTurso = await unwrapWithPqc(fromBase64(pqcLoaded.encryption), kp.secretKey);
+      assert.equal(dec.decode(await decrypt(unwrappedTurso, "enc-pw-123456", "CloudSalt123")), "pqc turso secret");
     } finally {
       await new Promise((resolve) => server.close(resolve));
       store.close();
+    }
+  });
+});
+
+describe("post-quantum outer layer (VLTQ hybrid ML-KEM-768 + X25519)", () => {
+  it("serializes/validates keypair JSON and rejects swapped or corrupted keys", () => {
+    const kp = generatePqcKeyPair();
+    const pubJson = serializePublicKey(kp.publicKey);
+    const keyJson = serializeSecretKey(kp.secretKey);
+
+    assert.deepEqual(parsePublicKeyJson(pubJson), kp.publicKey);
+    assert.deepEqual(parseSecretKeyJson(keyJson), kp.secretKey);
+
+    assert.throws(() => parsePublicKeyJson(keyJson), /private key/i);
+    assert.throws(() => parseSecretKeyJson(pubJson), /public key/i);
+    assert.throws(() => parsePublicKeyJson("not-json"));
+    assert.throws(() =>
+      parseSecretKeyJson(
+        JSON.stringify({
+          format: "VLTQ-KEY",
+          version: 1,
+          suite: "ml_kem768_x25519",
+          secretKey: "AAAA",
+        })
+      )
+    );
+  });
+
+  it("wraps VLT2 output in VLTQ, enforces inner VLT2, detects tampering, and round-trips", async () => {
+    const kp = generatePqcKeyPair();
+    const otherKp = generatePqcKeyPair();
+    const password = "inner-password-12345";
+    const salt = "SaltPlain123";
+    const secret = "double-encrypted post-quantum payload";
+
+    // Inner encryption stays exact VLT2
+    const innerVlt2 = await encrypt(enc.encode(secret), password, salt);
+    assert.equal(isVlt2(innerVlt2), true);
+
+    // Outer layer wraps the VLT2 result into VLTQ
+    const wrapped = await wrapWithPqc(innerVlt2, kp.publicKey);
+    const wrappedB64 = toBase64(wrapped);
+    assert.equal(isVltQ(wrapped), true);
+    assert.equal(isVlt2(wrapped), false);
+    assert.equal(dec.decode(wrapped.slice(0, 4)), "VLTQ");
+    assert.equal(Buffer.from(wrapped).includes(salt), false);
+    assert.equal(wrappedB64.includes(salt), false);
+    assert.equal(validateVaultPayload(wrappedB64), wrappedB64);
+
+    // Unwrap -> inner VLT2 -> plaintext
+    const unwrapped = await unwrapWithPqc(fromBase64(wrappedB64), kp.secretKey);
+    assert.equal(isVlt2(unwrapped), true);
+    assert.equal(dec.decode(await decrypt(unwrapped, password, salt)), secret);
+
+    // Reject wrong private key
+    await assert.rejects(() => unwrapWithPqc(wrapped, otherKp.secretKey));
+
+    // Reject tampered ciphertext and tampered header
+    const tamperedBody = wrapped.slice();
+    tamperedBody[tamperedBody.length - 1] ^= 0xff;
+    await assert.rejects(() => unwrapWithPqc(tamperedBody, kp.secretKey));
+    const tamperedHeader = wrapped.slice();
+    tamperedHeader[10] ^= 0x01;
+    await assert.rejects(() => unwrapWithPqc(tamperedHeader, kp.secretKey));
+
+    // Reject wrapping non-VLT2 data (raw plaintext or legacy VLT1)
+    await assert.rejects(() => wrapWithPqc(enc.encode("not vlt2"), kp.publicKey));
+    const vlt1 = await makeVlt1Payload("legacy", password);
+    await assert.rejects(() => wrapWithPqc(vlt1, kp.publicKey));
+
+    // Server payload validator rejects truncated VLTQ and wrong version
+    const truncated = Buffer.from(wrapped.slice(0, 100)).toString("base64");
+    assert.throws(() => validateVaultPayload(truncated), /Truncated VLTQ/);
+    const badVer = wrapped.slice();
+    badVer[4] = 99;
+    assert.throws(() => validateVaultPayload(toBase64(badVer)), /Unsupported VLTQ/);
+
+    // Local ServerVaultDb accepts both VLTQ and VLT2
+    const dir = makeTempDir();
+    const cfg = loadConfig({
+      configPath: path.join(dir, "config.json"),
+      dataDir: dir,
+      dbPath: path.join(dir, "pqc.db"),
+      cookieSecure: false,
+    });
+    const db = new ServerVaultDb(cfg);
+    try {
+      const savedQ = db.create("PQC Entry", wrappedB64);
+      const saved2 = db.create("VLT2 Entry", toBase64(innerVlt2));
+      assert.equal(db.get(savedQ.id).encryption, wrappedB64);
+      assert.equal(db.get(saved2.id).encryption, toBase64(innerVlt2));
+    } finally {
+      db.close();
     }
   });
 });

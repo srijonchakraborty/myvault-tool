@@ -7,14 +7,16 @@
     "node": ">=22.5"
   },
   "scripts": {
-    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')});\"",
+    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc --noEmit && esbuild src/app.ts --bundle --format=esm --target=es2022 --outfile=dist/app.js && esbuild src/pqc.ts --bundle --format=esm --target=es2022 --outfile=dist/pqc.js && esbuild src/crypto.ts --format=esm --target=es2022 --outfile=dist/crypto.js && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')});\"",
     "start": "node server/index.mjs",
     "test": "node --test"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.0"
   },
   "dependencies": {
-    "@libsql/client": "^0.18.0"
+    "@libsql/client": "^0.18.0",
+    "@noble/post-quantum": "^0.8.1"
   }
 }
