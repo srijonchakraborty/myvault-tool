@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vault: encrypt and decrypt</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/sql-wasm-browser.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+  <h1>Vault</h1>
+  <p>Encryption and SQLite storage happen on this device. Salt and password are never stored.</p>
+
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="off">
+
+  <label for="salt">Salt (exact 12 plain-text characters)</label>
+  <div class="salt-row">
+    <input id="salt" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Exactly 12 characters">
+    <button id="gen-salt" type="button" class="plain">Generate</button>
+    <span id="salt-count" class="hint" aria-live="polite">0/12</span>
+  </div>
+  <p class="hint">Plain text, not masked. Required for new encryptions (VLT2) and never embedded in the output or saved in SQLite.</p>
+
+  <label for="input">Text to encrypt or decrypt</label>
+  <textarea id="input" rows="6" spellcheck="false"></textarea>
+
+  <label for="file">Or choose a file (used instead of the text; download only)</label>
+  <input id="file" type="file">
+
+  <div class="actions">
+    <button id="enc" type="button">Encrypt</button>
+    <button id="dec" type="button">Decrypt</button>
+    <button id="clear" type="button" class="plain">Clear</button>
+  </div>
+
+  <p id="status" role="status"></p>
+
+  <label for="output">Result</label>
+  <textarea id="output" rows="6" readonly spellcheck="false"></textarea>
+
+  <div class="save-box">
+    <label for="label">Label (to save encrypted text to SQLite)</label>
+    <div class="save-row">
+      <input id="label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Router admin backup">
+      <button id="save" type="button" disabled>Save to DB</button>
+    </div>
+  </div>
+
+  <section class="saved" aria-labelledby="saved-heading">
+    <h2 id="saved-heading">Saved encryptions</h2>
+    <p class="hint">Stores only label, encryption date, and salt-free ciphertext (VLT2).</p>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
+      <button id="refresh" type="button" class="plain">Refresh</button>
+    </div>
+    <p id="db-status" role="status" class="hint"></p>
+    <ul id="saved-list" class="saved-list"></ul>
+  </section>
+
+  <details class="settings">
+    <summary>Settings</summary>
+    <p class="settings-current"><strong>Active SQLite storage:</strong> <span id="db-location">Loading…</span></p>
+    <p id="db-path-hint" class="hint">Runs locally in your browser using SQLite (WASM). Link a .db/.sqlite/.sqlite3 file on disk (Chrome/Edge) or use Export/Import in any browser.</p>
+    <div class="actions">
+      <button id="reconnect-db" type="button" hidden>Reconnect file</button>
+      <button id="open-db-file" type="button">Open .db file</button>
+      <button id="link-new-db" type="button" class="plain">Save as linked .db</button>
+      <button id="export-db" type="button" class="plain">Export .db</button>
+      <button id="import-db" type="button" class="plain">Import .db</button>
+      <button id="use-browser-db" type="button" class="plain">Use browser storage</button>
+    </div>
+    <input id="import-db-file" type="file" accept=".db,.sqlite,.sqlite3" hidden>
+    <p id="settings-status" role="status" class="hint"></p>
+  </details>
+</main>
+</body>
+</html>
