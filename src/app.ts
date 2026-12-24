@@ -1061,9 +1061,15 @@ async function bootstrap(): Promise<void> {
   loginView.hidden = true;
   appView.hidden = false;
   activateTab("tab-crypto");
+  let wokeNoticeShown = false;
+  const wakingApi = createVaultFunctionsApi((msg) => {
+    wokeNoticeShown = true;
+    setStatus(statusEl, msg, "info");
+  });
   try {
-    const mfaInfo = await api.mfaStatus();
+    const mfaInfo = await wakingApi.mfaStatus();
     mfaStepUpEnabled = mfaInfo.stepUpEnabled !== false;
+    if (wokeNoticeShown) setStatus(statusEl, "");
   } catch (err) {
     mfaStepUpEnabled = true;
     setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");

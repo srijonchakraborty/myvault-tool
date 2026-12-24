@@ -82,12 +82,23 @@ export class MfaRequiredError extends Error {
 
 type StatusListener = (msg: string) => void;
 
+interface CallFnOptions {
+  retryNetwork?: boolean;
+  onWaking?: StatusListener;
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false;
+  return /networkerror|failed to fetch|load failed|network request failed/i.test(err.message);
+}
+
 async function callFn<T>(
   target: string,
   body: Record<string, unknown>,
-  onWaking?: StatusListener
+  options: CallFnOptions = {}
 ): Promise<T> {
-  const maxAttempts = 3;
+  const maxAttempts = 5;
+  const backoffMs = [1500, 2500, 4000, 6000];
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await functionsClient.logic.functions.call<T>(target, {
@@ -99,12 +110,22 @@ async function callFn<T>(
         if (err.code === "MFA_STEP_UP_REQUIRED") {
           throw new MfaRequiredError(err.message);
         }
-        if (err.code === "FN_WAKING" && attempt < maxAttempts) {
-          onWaking?.("Waking Vault backend… retrying automatically.");
-          const delayMs = Math.max(1500, (err.retryAfterSeconds ?? 3) * 1000);
+        const canRetryFn = err.code === "FN_WAKING" || (options.retryNetwork && err.retryable && err.status !== 429);
+        if (canRetryFn && attempt < maxAttempts) {
+          options.onWaking?.(`Waking Vault backend… retry ${attempt}/${maxAttempts - 1}.`);
+          const delayMs = Math.max(backoffMs[attempt - 1] ?? 4000, (err.retryAfterSeconds ?? 0) * 1000);
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
+      } else if (options.retryNetwork && isTransientNetworkError(err) && attempt < maxAttempts) {
+        options.onWaking?.(`Connecting to Vault backend (waking from idle)… retry ${attempt}/${maxAttempts - 1}.`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 4000));
+        continue;
+      }
+      if (isTransientNetworkError(err)) {
+        throw new Error(
+          "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com."
+        );
       }
       throw err;
     }
@@ -113,9 +134,11 @@ async function callFn<T>(
 }
 
 export function createVaultFunctionsApi(onWaking?: StatusListener) {
+  const readOpts: CallFnOptions = { onWaking, retryNetwork: true };
+  const writeOpts: CallFnOptions = { onWaking, retryNetwork: false };
   return {
     generateSalt(): Promise<{ salt: string; length: number }> {
-      return callFn("vault/salt/generate", {}, onWaking);
+      return callFn("vault/salt/generate", {}, readOpts);
     },
 
     mfaStatus(): Promise<{
@@ -126,7 +149,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       supportedMethods: Array<{ id: number; name: string; label: string }>;
       tenantPolicy: Record<string, unknown> | null;
     }> {
-      return callFn("vault/mfa/status", { action: "status" }, onWaking);
+      return callFn("vault/mfa/status", { action: "status" }, readOpts);
     },
 
     requestMfaChallenge(params: {
@@ -134,25 +157,25 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       resourceId: string;
       mfaType: number;
     }): Promise<MfaChallengeResult> {
-      return callFn("vault/mfa/challenge", { action: "challenge", ...params }, onWaking);
+      return callFn("vault/mfa/challenge", { action: "challenge", ...params }, writeOpts);
     },
 
     verifyMfaChallenge(params: {
       challengeId: string;
       verificationCode: string;
     }): Promise<MfaVerifyResult> {
-      return callFn("vault/mfa/verify", { action: "verify", ...params }, onWaking);
+      return callFn("vault/mfa/verify", { action: "verify", ...params }, writeOpts);
     },
 
     listKeys(): Promise<{ items: KeyPairSummary[] }> {
-      return callFn("vault/keys/list", { action: "list" }, onWaking);
+      return callFn("vault/keys/list", { action: "list" }, readOpts);
     },
 
     generateKeyPair(params: {
       label: string;
       passphrase?: string;
     }): Promise<{ item: KeyPairSummary }> {
-      return callFn("vault/keys/generate", { action: "generate", ...params }, onWaking);
+      return callFn("vault/keys/generate", { action: "generate", ...params }, writeOpts);
     },
 
     importKeyPair(params: {
@@ -161,11 +184,11 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       secretKeyJson: string;
       passphrase?: string;
     }): Promise<{ item: KeyPairSummary }> {
-      return callFn("vault/keys/import", { action: "import", ...params }, onWaking);
+      return callFn("vault/keys/import", { action: "import", ...params }, writeOpts);
     },
 
     revokeKeyPair(keyPairId: string): Promise<{ ok: boolean; id: string; status: string }> {
-      return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, onWaking);
+      return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, writeOpts);
     },
 
     exportKeyPair(params: {
@@ -173,7 +196,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       stepUpToken: string;
       passphrase?: string;
     }): Promise<{ fileName: string; contentType: string; zipBase64: string; keyFingerprint: string }> {
-      return callFn("vault/keys/export", { action: "export", ...params }, onWaking);
+      return callFn("vault/keys/export", { action: "export", ...params }, writeOpts);
     },
 
     encrypt(params: {
@@ -188,7 +211,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       keyPairId?: string;
       publicKeyJson?: string;
     }): Promise<Record<string, unknown>> {
-      return callFn("vault/encrypt", params, onWaking);
+      return callFn("vault/encrypt", params, writeOpts);
     },
 
     decrypt(params: {
@@ -204,23 +227,23 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       password: string;
       salt: string;
     }): Promise<Record<string, unknown>> {
-      return callFn("vault/decrypt", params, onWaking);
+      return callFn("vault/decrypt", params, writeOpts);
     },
 
     listEntries(query = ""): Promise<{ items: EntrySummary[] }> {
-      return callFn("vault/entries/list", { action: "list", query }, onWaking);
+      return callFn("vault/entries/list", { action: "list", query }, readOpts);
     },
 
     getEntry(entryId: string, stepUpToken: string): Promise<{ item: EntryDetail }> {
-      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, onWaking);
+      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, writeOpts);
     },
 
     deleteEntry(entryId: string): Promise<{ ok: boolean; id: string }> {
-      return callFn("vault/entries/delete", { action: "delete", entryId }, onWaking);
+      return callFn("vault/entries/delete", { action: "delete", entryId }, writeOpts);
     },
 
     listFiles(query = ""): Promise<{ items: VaultFileSummary[] }> {
-      return callFn("vault/files/list", { action: "list", query }, onWaking);
+      return callFn("vault/files/list", { action: "list", query }, readOpts);
     },
 
     uploadEncryptedFile(params: {
@@ -231,7 +254,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       keyPairId?: string;
       keyFingerprint?: string;
     }): Promise<{ item: VaultFileSummary }> {
-      return callFn("vault/files/upload", { action: "upload", ...params }, onWaking);
+      return callFn("vault/files/upload", { action: "upload", ...params }, writeOpts);
     },
 
     downloadFile(vaultFileId: string, stepUpToken: string): Promise<{
@@ -240,15 +263,15 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       sha256: string;
       encryptedBase64: string;
     }> {
-      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, onWaking);
+      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, writeOpts);
     },
 
     deleteFile(vaultFileId: string): Promise<{ ok: boolean; id: string }> {
-      return callFn("vault/files/delete", { action: "delete", vaultFileId }, onWaking);
+      return callFn("vault/files/delete", { action: "delete", vaultFileId }, writeOpts);
     },
 
     listAudit(): Promise<{ items: AuditLogItem[] }> {
-      return callFn("vault/audit/list", {}, onWaking);
+      return callFn("vault/audit/list", {}, readOpts);
     },
   };
 }

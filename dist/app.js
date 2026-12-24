@@ -2122,8 +2122,13 @@ var MfaRequiredError = class extends Error {
     this.name = "MfaRequiredError";
   }
 };
-async function callFn(target, body, onWaking) {
-  const maxAttempts = 3;
+function isTransientNetworkError(err) {
+  if (!(err instanceof TypeError)) return false;
+  return /networkerror|failed to fetch|load failed|network request failed/i.test(err.message);
+}
+async function callFn(target, body, options = {}) {
+  const maxAttempts = 5;
+  const backoffMs = [1500, 2500, 4e3, 6e3];
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await functionsClient.logic.functions.call(target, {
@@ -2135,12 +2140,22 @@ async function callFn(target, body, onWaking) {
         if (err.code === "MFA_STEP_UP_REQUIRED") {
           throw new MfaRequiredError(err.message);
         }
-        if (err.code === "FN_WAKING" && attempt < maxAttempts) {
-          onWaking?.("Waking Vault backend\u2026 retrying automatically.");
-          const delayMs = Math.max(1500, (err.retryAfterSeconds ?? 3) * 1e3);
+        const canRetryFn = err.code === "FN_WAKING" || options.retryNetwork && err.retryable && err.status !== 429;
+        if (canRetryFn && attempt < maxAttempts) {
+          options.onWaking?.(`Waking Vault backend\u2026 retry ${attempt}/${maxAttempts - 1}.`);
+          const delayMs = Math.max(backoffMs[attempt - 1] ?? 4e3, (err.retryAfterSeconds ?? 0) * 1e3);
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
+      } else if (options.retryNetwork && isTransientNetworkError(err) && attempt < maxAttempts) {
+        options.onWaking?.(`Connecting to Vault backend (waking from idle)\u2026 retry ${attempt}/${maxAttempts - 1}.`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 4e3));
+        continue;
+      }
+      if (isTransientNetworkError(err)) {
+        throw new Error(
+          "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com."
+        );
       }
       throw err;
     }
@@ -2148,63 +2163,65 @@ async function callFn(target, body, onWaking) {
   throw new Error("Vault backend did not respond in time.");
 }
 function createVaultFunctionsApi(onWaking) {
+  const readOpts = { onWaking, retryNetwork: true };
+  const writeOpts = { onWaking, retryNetwork: false };
   return {
     generateSalt() {
-      return callFn("vault/salt/generate", {}, onWaking);
+      return callFn("vault/salt/generate", {}, readOpts);
     },
     mfaStatus() {
-      return callFn("vault/mfa/status", { action: "status" }, onWaking);
+      return callFn("vault/mfa/status", { action: "status" }, readOpts);
     },
     requestMfaChallenge(params) {
-      return callFn("vault/mfa/challenge", { action: "challenge", ...params }, onWaking);
+      return callFn("vault/mfa/challenge", { action: "challenge", ...params }, writeOpts);
     },
     verifyMfaChallenge(params) {
-      return callFn("vault/mfa/verify", { action: "verify", ...params }, onWaking);
+      return callFn("vault/mfa/verify", { action: "verify", ...params }, writeOpts);
     },
     listKeys() {
-      return callFn("vault/keys/list", { action: "list" }, onWaking);
+      return callFn("vault/keys/list", { action: "list" }, readOpts);
     },
     generateKeyPair(params) {
-      return callFn("vault/keys/generate", { action: "generate", ...params }, onWaking);
+      return callFn("vault/keys/generate", { action: "generate", ...params }, writeOpts);
     },
     importKeyPair(params) {
-      return callFn("vault/keys/import", { action: "import", ...params }, onWaking);
+      return callFn("vault/keys/import", { action: "import", ...params }, writeOpts);
     },
     revokeKeyPair(keyPairId) {
-      return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, onWaking);
+      return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, writeOpts);
     },
     exportKeyPair(params) {
-      return callFn("vault/keys/export", { action: "export", ...params }, onWaking);
+      return callFn("vault/keys/export", { action: "export", ...params }, writeOpts);
     },
     encrypt(params) {
-      return callFn("vault/encrypt", params, onWaking);
+      return callFn("vault/encrypt", params, writeOpts);
     },
     decrypt(params) {
-      return callFn("vault/decrypt", params, onWaking);
+      return callFn("vault/decrypt", params, writeOpts);
     },
     listEntries(query = "") {
-      return callFn("vault/entries/list", { action: "list", query }, onWaking);
+      return callFn("vault/entries/list", { action: "list", query }, readOpts);
     },
     getEntry(entryId, stepUpToken) {
-      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, onWaking);
+      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, writeOpts);
     },
     deleteEntry(entryId) {
-      return callFn("vault/entries/delete", { action: "delete", entryId }, onWaking);
+      return callFn("vault/entries/delete", { action: "delete", entryId }, writeOpts);
     },
     listFiles(query = "") {
-      return callFn("vault/files/list", { action: "list", query }, onWaking);
+      return callFn("vault/files/list", { action: "list", query }, readOpts);
     },
     uploadEncryptedFile(params) {
-      return callFn("vault/files/upload", { action: "upload", ...params }, onWaking);
+      return callFn("vault/files/upload", { action: "upload", ...params }, writeOpts);
     },
     downloadFile(vaultFileId, stepUpToken) {
-      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, onWaking);
+      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, writeOpts);
     },
     deleteFile(vaultFileId) {
-      return callFn("vault/files/delete", { action: "delete", vaultFileId }, onWaking);
+      return callFn("vault/files/delete", { action: "delete", vaultFileId }, writeOpts);
     },
     listAudit() {
-      return callFn("vault/audit/list", {}, onWaking);
+      return callFn("vault/audit/list", {}, readOpts);
     }
   };
 }
@@ -3259,9 +3276,15 @@ async function bootstrap() {
   loginView.hidden = true;
   appView.hidden = false;
   activateTab("tab-crypto");
+  let wokeNoticeShown = false;
+  const wakingApi = createVaultFunctionsApi((msg) => {
+    wokeNoticeShown = true;
+    setStatus(statusEl, msg, "info");
+  });
   try {
-    const mfaInfo = await api.mfaStatus();
+    const mfaInfo = await wakingApi.mfaStatus();
     mfaStepUpEnabled = mfaInfo.stepUpEnabled !== false;
+    if (wokeNoticeShown) setStatus(statusEl, "");
   } catch (err) {
     mfaStepUpEnabled = true;
     setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
