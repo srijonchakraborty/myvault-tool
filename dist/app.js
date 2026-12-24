@@ -4640,6 +4640,115 @@ var VaultStorage = class {
   }
 };
 
+// src/zip.ts
+var encoder3 = new TextEncoder();
+var CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) !== 0 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let crc = 4294967295;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+  }
+  return (crc ^ 4294967295) >>> 0;
+}
+function dosDateTime(date) {
+  const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const seconds = Math.floor(date.getSeconds() / 2);
+  return {
+    dosTime: hours << 11 | minutes << 5 | seconds,
+    dosDate: year - 1980 << 9 | month << 5 | day
+  };
+}
+function createZip(entries, date = /* @__PURE__ */ new Date()) {
+  if (entries.length === 0) {
+    throw new Error("ZIP archive must contain at least one file.");
+  }
+  const { dosTime, dosDate } = dosDateTime(date);
+  const prepared = entries.map((entry) => {
+    if (!entry.name || entry.name.startsWith("/") || entry.name.includes("..")) {
+      throw new Error(`Invalid ZIP entry name: "${entry.name}".`);
+    }
+    const nameBytes = encoder3.encode(entry.name);
+    const dataBytes = typeof entry.data === "string" ? encoder3.encode(entry.data) : entry.data;
+    const crc = crc32(dataBytes);
+    return { nameBytes, dataBytes, crc, offset: 0 };
+  });
+  let localTotal = 0;
+  let cdTotal = 0;
+  for (const item of prepared) {
+    item.offset = localTotal;
+    localTotal += 30 + item.nameBytes.length + item.dataBytes.length;
+    cdTotal += 46 + item.nameBytes.length;
+  }
+  const totalSize = localTotal + cdTotal + 22;
+  const out = new Uint8Array(new ArrayBuffer(totalSize));
+  const view = new DataView(out.buffer);
+  let pos = 0;
+  for (const item of prepared) {
+    view.setUint32(pos, 67324752, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 2048, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, dosTime, true);
+    view.setUint16(pos + 12, dosDate, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.dataBytes.length, true);
+    view.setUint32(pos + 22, item.dataBytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    pos += 30;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+    out.set(item.dataBytes, pos);
+    pos += item.dataBytes.length;
+  }
+  const cdOffset = pos;
+  for (const item of prepared) {
+    view.setUint32(pos, 33639248, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 2048, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, dosTime, true);
+    view.setUint16(pos + 14, dosDate, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.dataBytes.length, true);
+    view.setUint32(pos + 24, item.dataBytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, item.offset, true);
+    pos += 46;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+  }
+  view.setUint32(pos, 101010256, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, cdTotal, true);
+  view.setUint32(pos + 16, cdOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return out;
+}
+
 // src/app.ts
 var $ = (id) => document.getElementById(id);
 var password = $("password");
@@ -4663,7 +4772,11 @@ var searchInput = $("search");
 var refreshBtn = $("refresh");
 var dbStatus = $("db-status");
 var savedList = $("saved-list");
-var settingsDetails = document.querySelector("details.settings");
+var savedTabCount = $("saved-tab-count");
+var segWorkspace = document.getElementById("seg-workspace");
+var settingsDetails = document.getElementById("seg-storage");
+var tabButtons = Array.from(document.querySelectorAll('[role="tab"]'));
+var tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
 var dbLocation = $("db-location");
 var dbPathHint = $("db-path-hint");
 var reconnectDbBtn = $("reconnect-db");
@@ -4683,6 +4796,31 @@ var pqcPublicKey = null;
 var pqcSecretKey = null;
 var searchTimer;
 var storageReady = false;
+function activateTab(tabId, focusTab = false) {
+  for (const btn of tabButtons) {
+    const active = btn.id === tabId;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.tabIndex = active ? 0 : -1;
+    if (active && focusTab) btn.focus();
+  }
+  for (const panel of tabPanels) {
+    const controlledBy = panel.getAttribute("aria-labelledby");
+    panel.hidden = controlledBy !== tabId;
+  }
+}
+for (const btn of tabButtons) {
+  btn.onclick = () => activateTab(btn.id);
+  btn.onkeydown = (e) => {
+    const idx = tabButtons.indexOf(btn);
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx + 1) % tabButtons.length].id, true);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length].id, true);
+    }
+  };
+}
 function setStatus(el, message, tone = "info") {
   el.textContent = message;
   if (message) {
@@ -4715,8 +4853,8 @@ function formatDate(iso) {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
-function download(data, name) {
-  const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+function download(data, name, type = "application/octet-stream") {
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1e3);
@@ -4782,13 +4920,18 @@ function refreshSavedList() {
   const state = storage.getState();
   if (state.needsReconnect && state.fileName) {
     savedList.replaceChildren();
+    savedTabCount.textContent = "!";
     setStatus(dbStatus, `Open Settings and click "Reconnect file" to load "${state.fileName}".`, "warning");
     settingsDetails.open = true;
+    activateTab("tab-settings");
     return;
   }
   try {
     const items = storage.list(searchInput.value);
     renderSavedList(items);
+    if (!searchInput.value.trim()) {
+      savedTabCount.textContent = String(items.length);
+    }
     setStatus(
       dbStatus,
       items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`,
@@ -4830,6 +4973,8 @@ function loadRecord(id) {
       );
       setStatus(dbStatus, `Loaded "${record.label}" (legacy format \u2014 cannot decrypt under VLTQ-only mode).`, "warning");
     }
+    segWorkspace.open = true;
+    activateTab("tab-crypto");
     if (!password.value) password.focus();
     else if (!saltInput.value) saltInput.focus();
   } catch (e) {
@@ -5003,11 +5148,14 @@ saltInput.oninput = updateSaltCount;
 genPqcKeysBtn.onclick = () => {
   try {
     const kp = generatePqcKeyPair();
-    download(serializePublicKey(kp.publicKey), "vault-pqc.pub.json");
-    window.setTimeout(() => download(serializeSecretKey(kp.secretKey), "vault-pqc.key.json"), 250);
+    const zipBytes = createZip([
+      { name: "vault-pqc.pub.json", data: serializePublicKey(kp.publicKey) },
+      { name: "vault-pqc.key.json", data: serializeSecretKey(kp.secretKey) }
+    ]);
+    download(zipBytes, "vault-pqc-keypair.zip", "application/zip");
     pqcPublicKey = kp.publicKey;
     updatePqcStatus(
-      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc.pub.json + vault-pqc.key.json. Store the private key safely offline!",
+      "Generated X-Wing (ML-KEM-768 + X25519) keypair and downloaded vault-pqc-keypair.zip (contains vault-pqc.pub.json + vault-pqc.key.json). Extract it and store vault-pqc.key.json safely offline!",
       "warning"
     );
   } catch (err) {

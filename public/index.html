@@ -20,114 +20,139 @@
     </div>
   </header>
 
-  <section class="card" aria-labelledby="keys-heading">
-    <h2 id="keys-heading" class="card-title">Inner layer credentials (<code>VLT2</code>)</h2>
-    <div class="field-grid">
-      <div>
-        <label for="password">Password</label>
-        <input id="password" type="password" autocomplete="off" placeholder="At least 12 characters">
+  <nav class="tabs" role="tablist" aria-label="Vault sections">
+    <button id="tab-crypto" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-crypto">Encrypt / Decrypt</button>
+    <button id="tab-saved" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-saved" tabindex="-1">Saved <span id="saved-tab-count" class="tab-count">0</span></button>
+    <button id="tab-settings" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
+  </nav>
+
+  <div id="panel-crypto" class="tab-panel" role="tabpanel" aria-labelledby="tab-crypto">
+    <details id="seg-credentials" class="card accordion" open>
+      <summary>
+        <span class="summary-main">Inner layer credentials <code>VLT2</code></span>
+      </summary>
+      <div class="accordion-body">
+        <div class="field-grid">
+          <div>
+            <label for="password">Password</label>
+            <input id="password" type="password" autocomplete="off" placeholder="At least 12 characters">
+          </div>
+          <div>
+            <label for="salt">Salt (exact 12 plain-text characters)</label>
+            <div class="salt-row">
+              <input id="salt" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Exactly 12 characters">
+              <button id="gen-salt" type="button" class="plain small">Generate</button>
+              <span id="salt-count" aria-live="polite">0/12</span>
+            </div>
+          </div>
+        </div>
+        <p class="hint">Plain-text salt is used inside <code>VLTQ</code> and is never embedded in the output or saved in SQLite.</p>
       </div>
-      <div>
-        <label for="salt">Salt (exact 12 plain-text characters)</label>
-        <div class="salt-row">
-          <input id="salt" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Exactly 12 characters">
-          <button id="gen-salt" type="button" class="plain small">Generate</button>
-          <span id="salt-count" aria-live="polite">0/12</span>
+    </details>
+
+    <details id="seg-pqc" class="card accordion pqc-box" open>
+      <summary>
+        <span class="summary-main">
+          Post-quantum outer layer (required)
+          <span class="summary-sub">ML-KEM-768 + X25519</span>
+        </span>
+      </summary>
+      <div class="accordion-body">
+        <div class="card-head">
+          <p class="hint">Hybrid ML-KEM-768 + X25519 (X-Wing). Old <code>VLT1</code> / <code>VLT2</code> formats are disabled.</p>
+          <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair (.zip)</button>
+        </div>
+        <div class="pqc-badges">
+          <span id="pqc-pub-badge" class="key-pill" data-loaded="false">Public key missing</span>
+          <span id="pqc-key-badge" class="key-pill" data-loaded="false">Private key missing</span>
+        </div>
+        <div class="pqc-grid">
+          <div>
+            <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, encrypt)</label>
+            <input id="pqc-pub-file" type="file" accept=".json">
+          </div>
+          <div>
+            <label for="pqc-key-file">PQC private key (<code>.key.json</code>, decrypt)</label>
+            <input id="pqc-key-file" type="file" accept=".json">
+          </div>
+        </div>
+        <p id="pqc-status" role="status" class="status-banner" data-tone="info">Keys stay strictly on this device and are never stored in SQLite.</p>
+      </div>
+    </details>
+
+    <details id="seg-workspace" class="card accordion" open>
+      <summary>
+        <span class="summary-main">Encrypt &amp; Decrypt workspace</span>
+      </summary>
+      <div class="accordion-body">
+        <label for="input">Text to encrypt or decrypt</label>
+        <textarea id="input" rows="5" spellcheck="false" placeholder="Enter secret text to encrypt, or paste a VLTQ payload to decrypt…"></textarea>
+
+        <label for="file">Or choose a file (used instead of text; download only)</label>
+        <input id="file" type="file">
+
+        <div class="actions">
+          <button id="enc" type="button">Encrypt</button>
+          <button id="dec" type="button" class="plain">Decrypt</button>
+          <button id="clear" type="button" class="plain">Clear</button>
+        </div>
+
+        <p id="status" role="status" class="status-banner"></p>
+
+        <div class="label-row">
+          <label for="output">Result</label>
+          <button id="copy-output" type="button" class="plain small" disabled>Copy result</button>
+        </div>
+        <textarea id="output" rows="5" readonly spellcheck="false" placeholder="Output will appear here…"></textarea>
+
+        <div class="save-box">
+          <label for="label">Label (to save <code>VLTQ</code> ciphertext to SQLite)</label>
+          <div class="save-row">
+            <input id="label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Router admin backup">
+            <button id="save" type="button" disabled>Save to DB</button>
+          </div>
         </div>
       </div>
-    </div>
-    <p class="hint">Plain-text salt is used inside <code>VLTQ</code> and is never embedded in the output or saved in SQLite.</p>
-  </section>
+    </details>
+  </div>
 
-  <section class="card pqc-box" aria-labelledby="pqc-heading">
-    <div class="card-head">
-      <div>
-        <h2 id="pqc-heading" class="card-title">Post-quantum outer layer (required)</h2>
-        <p class="hint">Hybrid ML-KEM-768 + X25519 (X-Wing). Old <code>VLT1</code> / <code>VLT2</code> formats are disabled.</p>
+  <div id="panel-saved" class="tab-panel" role="tabpanel" aria-labelledby="tab-saved" hidden>
+    <details id="seg-saved" class="card accordion" open>
+      <summary>
+        <span class="summary-main">Saved encryptions <span class="summary-sub">Salt-free VLTQ only</span></span>
+      </summary>
+      <div class="accordion-body">
+        <div class="toolbar">
+          <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
+          <button id="refresh" type="button" class="plain small">Refresh</button>
+        </div>
+        <p id="db-status" role="status" class="status-banner" data-tone="info"></p>
+        <ul id="saved-list" class="saved-list"></ul>
       </div>
-      <button id="gen-pqc-keys" type="button" class="plain small">Generate PQC keypair</button>
-    </div>
-    <div class="pqc-badges">
-      <span id="pqc-pub-badge" class="key-pill" data-loaded="false">Public key missing</span>
-      <span id="pqc-key-badge" class="key-pill" data-loaded="false">Private key missing</span>
-    </div>
-    <div class="pqc-grid">
-      <div>
-        <label for="pqc-pub-file">PQC public key (<code>.pub.json</code>, encrypt)</label>
-        <input id="pqc-pub-file" type="file" accept=".json">
+    </details>
+  </div>
+
+  <div id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <details id="seg-storage" class="card accordion settings" open>
+      <summary>
+        <span class="summary-main">SQLite storage</span>
+      </summary>
+      <div class="accordion-body">
+        <p class="settings-current"><strong>Active SQLite storage:</strong> <code id="db-location">Loading…</code></p>
+        <p id="db-path-hint" class="hint">Runs locally in your browser using SQLite (WASM). Link a .db/.sqlite/.sqlite3 file on disk (Chrome/Edge) or use Export/Import in any browser.</p>
+        <div class="actions">
+          <button id="reconnect-db" type="button" hidden>Reconnect file</button>
+          <button id="open-db-file" type="button">Open .db file</button>
+          <button id="link-new-db" type="button" class="plain">Save as linked .db</button>
+          <button id="export-db" type="button" class="plain">Export .db</button>
+          <button id="import-db" type="button" class="plain">Import .db</button>
+          <button id="use-browser-db" type="button" class="plain">Use browser storage</button>
+        </div>
+        <input id="import-db-file" type="file" accept=".db,.sqlite,.sqlite3" hidden>
+        <p id="settings-status" role="status" class="status-banner"></p>
       </div>
-      <div>
-        <label for="pqc-key-file">PQC private key (<code>.key.json</code>, decrypt)</label>
-        <input id="pqc-key-file" type="file" accept=".json">
-      </div>
-    </div>
-    <p id="pqc-status" role="status" class="status-banner" data-tone="info">Keys stay strictly on this device and are never stored in SQLite.</p>
-  </section>
-
-  <section class="card" aria-labelledby="workspace-heading">
-    <h2 id="workspace-heading" class="card-title">Encrypt &amp; Decrypt</h2>
-
-    <label for="input">Text to encrypt or decrypt</label>
-    <textarea id="input" rows="5" spellcheck="false" placeholder="Enter secret text to encrypt, or paste a VLTQ payload to decrypt…"></textarea>
-
-    <label for="file">Or choose a file (used instead of text; download only)</label>
-    <input id="file" type="file">
-
-    <div class="actions">
-      <button id="enc" type="button">Encrypt</button>
-      <button id="dec" type="button" class="plain">Decrypt</button>
-      <button id="clear" type="button" class="plain">Clear</button>
-    </div>
-
-    <p id="status" role="status" class="status-banner"></p>
-
-    <div class="label-row">
-      <label for="output">Result</label>
-      <button id="copy-output" type="button" class="plain small" disabled>Copy result</button>
-    </div>
-    <textarea id="output" rows="5" readonly spellcheck="false" placeholder="Output will appear here…"></textarea>
-
-    <div class="save-box">
-      <label for="label">Label (to save <code>VLTQ</code> ciphertext to SQLite)</label>
-      <div class="save-row">
-        <input id="label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Router admin backup">
-        <button id="save" type="button" disabled>Save to DB</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="card" aria-labelledby="saved-heading">
-    <div class="card-head">
-      <div>
-        <h2 id="saved-heading">Saved encryptions</h2>
-        <p class="hint">Stores only label, encryption date, and salt-free <code>VLTQ</code> ciphertext.</p>
-      </div>
-      <button id="refresh" type="button" class="plain small">Refresh</button>
-    </div>
-    <div class="toolbar">
-      <input id="search" type="search" placeholder="Search by label…" autocomplete="off" aria-label="Search saved encryptions">
-    </div>
-    <p id="db-status" role="status" class="status-banner" data-tone="info"></p>
-    <ul id="saved-list" class="saved-list"></ul>
-  </section>
-
-  <details class="card settings">
-    <summary>Settings</summary>
-    <div class="settings-body">
-      <p class="settings-current"><strong>Active SQLite storage:</strong> <code id="db-location">Loading…</code></p>
-      <p id="db-path-hint" class="hint">Runs locally in your browser using SQLite (WASM). Link a .db/.sqlite/.sqlite3 file on disk (Chrome/Edge) or use Export/Import in any browser.</p>
-      <div class="actions">
-        <button id="reconnect-db" type="button" hidden>Reconnect file</button>
-        <button id="open-db-file" type="button">Open .db file</button>
-        <button id="link-new-db" type="button" class="plain">Save as linked .db</button>
-        <button id="export-db" type="button" class="plain">Export .db</button>
-        <button id="import-db" type="button" class="plain">Import .db</button>
-        <button id="use-browser-db" type="button" class="plain">Use browser storage</button>
-      </div>
-      <input id="import-db-file" type="file" accept=".db,.sqlite,.sqlite3" hidden>
-      <p id="settings-status" role="status" class="status-banner"></p>
-    </div>
-  </details>
+    </details>
+  </div>
 </main>
 </body>
 </html>

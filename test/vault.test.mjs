@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import initSqlJs from "sql.js";
 import {
@@ -28,6 +32,7 @@ import {
   unwrapWithPqc,
   wrapWithPqc,
 } from "../dist/pqc.js";
+import { crc32, createZip } from "../dist/zip.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -185,6 +190,38 @@ describe("strict VLTQ-only post-quantum layered encryption & sql.js storage", ()
       }
     } finally {
       db.close();
+    }
+  });
+
+  it("packages vault-pqc.pub.json and vault-pqc.key.json into a valid ZIP archive", () => {
+    assert.equal(crc32(enc.encode("123456789")), 0xcbf43926);
+    assert.throws(() => createZip([]));
+    assert.throws(() => createZip([{ name: "../evil.json", data: "{}" }]));
+
+    const kp = generatePqcKeyPair();
+    const pubJson = serializePublicKey(kp.publicKey);
+    const keyJson = serializeSecretKey(kp.secretKey);
+    const zipBytes = createZip([
+      { name: "vault-pqc.pub.json", data: pubJson },
+      { name: "vault-pqc.key.json", data: keyJson },
+    ]);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vault-zip-test-"));
+    try {
+      const zipPath = path.join(dir, "vault-pqc-keypair.zip");
+      const outDir = path.join(dir, "extracted");
+      fs.writeFileSync(zipPath, zipBytes);
+      execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-Command",
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${outDir.replace(/'/g, "''")}' -Force`,
+      ]);
+      assert.equal(fs.readFileSync(path.join(outDir, "vault-pqc.pub.json"), "utf8"), pubJson);
+      assert.equal(fs.readFileSync(path.join(outDir, "vault-pqc.key.json"), "utf8"), keyJson);
+      assert.deepEqual(parsePublicKeyJson(fs.readFileSync(path.join(outDir, "vault-pqc.pub.json"), "utf8")), kp.publicKey);
+      assert.deepEqual(parseSecretKeyJson(fs.readFileSync(path.join(outDir, "vault-pqc.key.json"), "utf8")), kp.secretKey);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

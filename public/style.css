@@ -635,8 +635,154 @@ details.settings summary:hover {
   background: var(--surface-2);
 }
 
+/* Tabs */
+.tabs {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.35rem;
+  margin-bottom: 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow-x: auto;
+}
+
+.tab-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.58rem 0.95rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: 600 0.9rem/1.25 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.tab-btn:hover:not([aria-selected="true"]) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.tab-btn[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.25rem;
+  padding: 0 0.38rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+}
+
+.tab-btn[aria-selected="true"] .tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+.tab-panel {
+  display: block;
+}
+
+/* Collapsible Cards (Accordions) */
+details.accordion {
+  padding: 0;
+  overflow: hidden;
+}
+
+details.accordion > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.35rem;
+  font-size: 0.98rem;
+  font-weight: 650;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease;
+}
+
+details.accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.accordion > summary:hover {
+  background: var(--surface-2);
+}
+
+details.accordion > summary::after {
+  content: "+";
+  font-size: 1.25rem;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+details.accordion[open] > summary::after {
+  content: "−";
+}
+
+.summary-main {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.summary-sub {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.accordion-body {
+  padding: 0.25rem 1.35rem 1.35rem;
+  border-top: 1px solid var(--line-soft);
+}
+
+.accordion-body > label:first-child,
+.accordion-body > .field-grid:first-child > div > label:first-child,
+.accordion-body > .pqc-grid:first-child > div > label:first-child {
+  margin-top: 0.65rem;
+}
+
+.accordion-body > .card-head:first-child {
+  margin-top: 0.7rem;
+}
+
+.accordion-body > .card-head:first-child .hint {
+  margin-top: 0;
+}
+
+.accordion-body > .toolbar:first-child {
+  margin-top: 0.75rem;
+}
+
 .settings-body {
-  padding: 0 1.4rem 1.4rem;
+  padding: 0.25rem 1.35rem 1.35rem;
   border-top: 1px solid var(--line-soft);
 }
 
