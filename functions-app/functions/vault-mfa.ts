@@ -3,6 +3,7 @@ import {
   MFA_PURPOSES,
   MFA_STEP_UP_TTL_MS,
   createAndStoreMfaChallenge,
+  isMfaStepUpEnabled,
   isValidMfaPurpose,
   verifyMfaChallengeAndMintGrant,
 } from "@lib/mfa-guard";
@@ -23,6 +24,7 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     }
     return {
       userId: user.userId,
+      stepUpEnabled: isMfaStepUpEnabled(ctx),
       stepUpTtlSeconds: Math.floor(MFA_STEP_UP_TTL_MS / 1000),
       purposes: MFA_PURPOSES,
       supportedMethods: [

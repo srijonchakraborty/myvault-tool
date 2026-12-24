@@ -200,6 +200,9 @@ describe("MFA step-up grant signing, verification, and IAM result check", () => 
     assert.equal(mfaMod.isIamMfaVerifySuccess({ isSuccess: true, errors: { code: "bad" } }), false);
     assert.equal(mfaMod.isIamMfaVerifySuccess({}), false);
     assert.equal(mfaMod.isIamMfaVerifySuccess(null), false);
+    assert.equal(mfaMod.isMfaStepUpEnabled({ config: {} }), true);
+    assert.equal(mfaMod.isMfaStepUpEnabled({ config: { MFA_STEP_UP_ENABLED: "true" } }), true);
+    assert.equal(mfaMod.isMfaStepUpEnabled({ config: { MFA_STEP_UP_ENABLED: "false" } }), false);
   });
 });
 

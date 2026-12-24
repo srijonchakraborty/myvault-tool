@@ -2227,6 +2227,7 @@ var cachedKeys = [];
 var cachedEntriesCount = 0;
 var cachedFilesCount = 0;
 var activeChallengeId = "";
+var mfaStepUpEnabled = true;
 var pendingMfaResolve = null;
 var pendingMfaContext = null;
 function setStatus(el, message, tone = "info") {
@@ -2309,6 +2310,9 @@ function setDecryptTarget(target) {
   );
 }
 function requestMfaStepUp(purpose, resourceId, description) {
+  if (!mfaStepUpEnabled) {
+    return Promise.resolve("");
+  }
   return new Promise((resolve) => {
     pendingMfaResolve = resolve;
     pendingMfaContext = { purpose, resourceId, description };
@@ -2457,7 +2461,7 @@ async function handleExportKey(kp) {
     kp.id,
     `Export keypair "${kp.label}" (.zip containing private key).`
   );
-  if (!token) return;
+  if (token === null) return;
   const passphrase = kp.hasPassphraseLayer ? vaultKeyPassphrase.value || window.prompt("Enter key-protection passphrase:") || "" : void 0;
   setStatus(keysStatus, "Exporting sealed keypair\u2026", "info");
   try {
@@ -2547,8 +2551,8 @@ async function handleDownloadFile(f) {
     f.id,
     `Download encrypted file "${f.originalFileName}" from private Blocks Data Storage.`
   );
-  if (!token) return;
-  setStatus(filesStatus, "Verifying MFA grant and integrity hash\u2026", "info");
+  if (token === null) return;
+  setStatus(filesStatus, "Verifying access and integrity hash\u2026", "info");
   try {
     const res = await api.downloadFile(f.id, token);
     downloadBlob(base64ToBytes(res.encryptedBase64), res.fileName, res.contentType);
@@ -2636,7 +2640,7 @@ async function handleLoadEntry(entry) {
     entry.id,
     `Fetch ciphertext for saved entry "${entry.label}".`
   );
-  if (!token) return;
+  if (token === null) return;
   try {
     const res = await api.getEntry(entry.id, token);
     inputText.value = res.item.encryption;
@@ -2820,8 +2824,8 @@ decBtn.onclick = async () => {
         target.id,
         `Decrypt stored ${target.type} "${target.label}".`
       );
-      if (!token) return;
-      stepUpToken = token;
+      if (token === null) return;
+      stepUpToken = token || void 0;
     } else if (keyPairId && !loadedExternalKeyJson) {
       const kp = cachedKeys.find((k) => k.id === keyPairId);
       const token = await requestMfaStepUp(
@@ -2829,8 +2833,8 @@ decBtn.onclick = async () => {
         keyPairId,
         `Decrypt using Vault-stored private key "${kp?.label || keyPairId}".`
       );
-      if (!token) return;
-      stepUpToken = token;
+      if (token === null) return;
+      stepUpToken = token || void 0;
     }
     setStatus(statusEl, "Decrypting on SELISE Blocks backend\u2026", "info");
     const res = await api.decrypt({
@@ -3069,6 +3073,12 @@ async function bootstrap() {
   loginView.hidden = true;
   appView.hidden = false;
   activateTab("tab-crypto");
+  try {
+    const mfaInfo = await api.mfaStatus();
+    mfaStepUpEnabled = mfaInfo.stepUpEnabled !== false;
+  } catch {
+    mfaStepUpEnabled = true;
+  }
   await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
 }
 void bootstrap();

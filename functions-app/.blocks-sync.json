@@ -1,7 +1,7 @@
 {
   "project": "D3624fe80c197453893d2dbc478e8e76d",
-  "version": 10,
-  "baseCommitId": "c5d6931451904e3b80727c1807bb22bb",
+  "version": 12,
+  "baseCommitId": "9d71122c58bc44f0bce7115e38f850f0",
   "files": {
     ".blocks/functions/vault-audit.json": "a87dcf7074c147169e8bd480973accb743df8d5d8e154303933e8bc04fc2d012",
     ".blocks/functions/vault-decrypt.json": "4960024b5cf15184240593a39d9c3dbead06979ff2ace5bb94a56a4b37162bf4",
@@ -17,7 +17,7 @@
     "functions/vault-entries.ts": "9cba888f90e83056f04b9bc62f20ea2603bdc069c2ef48b67f3ba44a3f1491ae",
     "functions/vault-files.ts": "e1cb49ecb7f2cbd2789733035746e590862fdb99865fc435a0d3366468dc38ef",
     "functions/vault-keys.ts": "4e9a00e900069a3366546a219a63c934fe3d5de764148c385cc993d2d21b118f",
-    "functions/vault-mfa.ts": "550bf9271144aa97cd7345afc18c10fb8be8303f17cb2c1d41d93414953eee2c",
+    "functions/vault-mfa.ts": "3eda8afb04416d8cd568f49a21cd2f50d51143fbf6d4b98464bba4e314989573",
     "functions/vault-salt.ts": "8302eacc98f8c2c28fa9eeb64430a2b72b08d7160889623666ea7093d861f6d0",
     "init.ts": "a96ebc5e77710ce1e40fac8e5ea3e3a51c41dca5d4883be407c95c7a963dd268",
     "lib/audit.ts": "f4bee0c55d255f91c5a67f4e3a7c1b8328523c9cf5a0ffbe256e3996ea654f44",
@@ -25,7 +25,7 @@
     "lib/crypto.ts": "688b33d2994d6b8d7169a5b22fd50aded40b7a6212bbd03a0242196bce0f6f50",
     "lib/envelope.ts": "ba718003b491f9934ee6dc1c69d7b7bccb58149abec0b3aef9342abb2166c638",
     "lib/index.ts": "43d2c6062d11ee623425e6c336e4eefa6fc01e793e4bb3b372ec58bf3f1f389b",
-    "lib/mfa-guard.ts": "259192b0dea3d2d71b0b87a371d7478d23acd6bfe3789bbe521086ccaec20e9a",
+    "lib/mfa-guard.ts": "9f13740eb30a27393afa57021ae0f9e5455cc87a5c1996a4fbe4b450c8ece457",
     "lib/pqc.ts": "e40947f415fe16fb02a72a645473c00aa5a5bc3ece67bed1ca304b1a16e5e90c",
     "lib/storage.ts": "3f981633dcd6bfb3d1cc4354e64bbb9a2fcd7b7644c99c4bacc330f0d49e808f",
     "lib/validation.ts": "fe09d02d4d7b2a66d0620134a73253e5554fcc6cdc7b1ab363ab30bb77ce78e4",

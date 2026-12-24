@@ -120,6 +120,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
 
     mfaStatus(): Promise<{
       userId: string;
+      stepUpEnabled?: boolean;
       stepUpTtlSeconds: number;
       purposes: MfaPurpose[];
       supportedMethods: Array<{ id: number; name: string; label: string }>;

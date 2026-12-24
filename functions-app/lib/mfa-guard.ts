@@ -364,6 +364,10 @@ export async function verifyMfaChallengeAndMintGrant(
   };
 }
 
+export function isMfaStepUpEnabled(ctx: { config: Readonly<Record<string, string>> }): boolean {
+  return ctx.config.MFA_STEP_UP_ENABLED !== "false";
+}
+
 export async function requireMfaStepUp(
   ctx: FnContext,
   params: {
@@ -375,6 +379,19 @@ export async function requireMfaStepUp(
     resourceType: "entry" | "file" | "key" | "crypto";
   }
 ): Promise<void> {
+  if (!isMfaStepUpEnabled(ctx)) {
+    await writeAuditEvent(ctx, {
+      action: params.auditAction,
+      outcome: "success",
+      resourceType: params.resourceType,
+      resourceId: params.resourceId,
+      mfaVerified: false,
+      reason: "mfa_temporarily_disabled",
+      actorUserId: params.userId,
+    });
+    return;
+  }
+
   const token = typeof params.stepUpToken === "string" ? params.stepUpToken.trim() : "";
   if (!token) {
     await writeAuditEvent(ctx, {
