@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist/vendor',{recursive:true,force:true}); fs.cpSync('public','dist',{recursive:true}); fs.mkdirSync('dist/vendor',{recursive:true}); for (const f of ['sql-wasm-browser.js','sql-wasm-browser.wasm']) fs.copyFileSync('node_modules/sql.js/dist/'+f,'dist/vendor/'+f);\"",
+    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')}); fs.mkdirSync('dist/vendor',{recursive:true}); for (const f of ['sql-wasm-browser.js','sql-wasm-browser.wasm']) fs.copyFileSync('node_modules/sql.js/dist/'+f,'dist/vendor/'+f);\"",
     "test": "node --test"
   },
   "dependencies": {
