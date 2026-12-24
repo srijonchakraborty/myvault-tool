@@ -1,6 +1,28 @@
+import { ApiError, VaultApi } from "./api.js";
 import { SALT_LENGTH, decrypt, encrypt, fromBase64, generateSalt, isVlt1, toBase64, validateSalt, } from "./crypto.js";
-import { VaultStorage } from "./storage.js";
 const $ = (id) => document.getElementById(id);
+// Views
+const loginView = $("login-view");
+const changePwView = $("change-pw-view");
+const appView = $("app-view");
+// Login elements
+const loginForm = $("login-form");
+const loginUsername = $("login-username");
+const loginPassword = $("login-password");
+const loginSubmit = $("login-submit");
+const loginStatus = $("login-status");
+// Forced password change elements
+const forcePwForm = $("force-pw-form");
+const forceCurrentPw = $("force-current-pw");
+const forceNewPw = $("force-new-pw");
+const forceConfirmPw = $("force-confirm-pw");
+const forcePwSubmit = $("force-pw-submit");
+const forcePwStatus = $("force-pw-status");
+const forceLogoutBtn = $("force-logout");
+// Session header elements
+const signedInUser = $("signed-in-user");
+const logoutBtn = $("logout");
+// Vault elements
 const password = $("password");
 const saltInput = $("salt");
 const saltCount = $("salt-count");
@@ -15,24 +37,31 @@ const searchInput = $("search");
 const refreshBtn = $("refresh");
 const dbStatus = $("db-status");
 const savedList = $("saved-list");
-const settingsDetails = document.querySelector("details.settings");
+const buttons = [$("enc"), $("dec")];
+// Settings elements
 const dbLocation = $("db-location");
-const dbPathHint = $("db-path-hint");
-const reconnectDbBtn = $("reconnect-db");
-const openDbFileBtn = $("open-db-file");
-const linkNewDbBtn = $("link-new-db");
+const dbSize = $("db-size");
+const dbPathForm = $("db-path-form");
+const dbPathInput = $("db-path-input");
+const dbCopyCurrent = $("db-copy-current");
+const dbPathApplyBtn = $("db-path-apply");
 const exportDbBtn = $("export-db");
 const importDbBtn = $("import-db");
 const importDbFile = $("import-db-file");
-const useBrowserDbBtn = $("use-browser-db");
 const settingsStatus = $("settings-status");
-const buttons = [$("enc"), $("dec")];
-const dbButtons = [reconnectDbBtn, openDbFileBtn, linkNewDbBtn, exportDbBtn, importDbBtn, useBrowserDbBtn];
+const settingsPwForm = $("settings-pw-form");
+const settingsCurrentPw = $("settings-current-pw");
+const settingsNewPw = $("settings-new-pw");
+const settingsConfirmPw = $("settings-confirm-pw");
+const settingsPwSubmit = $("settings-pw-submit");
+const settingsPwStatus = $("settings-pw-status");
 const MAX_FILE = 100 * 1024 * 1024;
-const storage = new VaultStorage();
+const MIN_LOGIN_PW = 12;
 let lastEncryptedVlt2 = null;
 let searchTimer;
-let storageReady = false;
+const api = new VaultApi(() => {
+    showLogin("Your session expired. Sign in again.");
+});
 function updateSaltCount() {
     saltCount.textContent = `${saltInput.value.length}/${SALT_LENGTH}`;
 }
@@ -40,32 +69,79 @@ function formatDate(iso) {
     const date = new Date(iso);
     return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
+function formatBytes(bytes) {
+    if (bytes < 1024)
+        return `${bytes} B`;
+    if (bytes < 1024 * 1024)
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 function download(data, name) {
     const url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: name });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function isAbortError(e) {
-    return e instanceof DOMException && e.name === "AbortError";
+function clearVaultFields() {
+    password.value = saltInput.value = labelInput.value = input.value = output.value = file.value = "";
+    lastEncryptedVlt2 = null;
+    saveBtn.disabled = true;
+    updateSaltCount();
+    status.textContent = "";
 }
-function applyStorageState(state) {
-    if (state.mode === "file" && state.fileName) {
-        dbLocation.textContent = state.needsReconnect
-            ? `Linked file (reconnect needed): ${state.fileName}`
-            : `Linked file: ${state.fileName}`;
+function showLogin(message = "") {
+    loginView.hidden = false;
+    changePwView.hidden = true;
+    appView.hidden = true;
+    loginPassword.value = "";
+    forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
+    clearVaultFields();
+    savedList.replaceChildren();
+    loginStatus.textContent = message;
+    if (!loginUsername.value)
+        loginUsername.focus();
+    else
+        loginPassword.focus();
+}
+function showForcePasswordChange(username) {
+    loginView.hidden = true;
+    changePwView.hidden = false;
+    appView.hidden = true;
+    signedInUser.textContent = username;
+    forceCurrentPw.value = forceNewPw.value = forceConfirmPw.value = "";
+    forcePwStatus.textContent = "";
+    forceCurrentPw.focus();
+}
+function applyDbInfo(info) {
+    dbLocation.textContent = info.dbPath;
+    dbSize.textContent = info.exists ? formatBytes(info.fileSizeBytes) : "New file";
+    dbPathInput.value = info.dbPath;
+}
+async function showApp(username) {
+    loginView.hidden = true;
+    changePwView.hidden = true;
+    appView.hidden = false;
+    signedInUser.textContent = username;
+    settingsStatus.textContent = "";
+    settingsPwStatus.textContent = "";
+    await Promise.all([loadSettings(), refreshSavedList()]);
+}
+function handleApiError(err, target) {
+    if (err instanceof ApiError && err.code === "password_change_required") {
+        showForcePasswordChange(signedInUser.textContent || "admin");
+        return;
     }
-    else {
-        dbLocation.textContent = "Browser storage (IndexedDB)";
+    target.textContent = err instanceof Error ? err.message : "Request failed.";
+}
+async function loadSettings() {
+    try {
+        const info = await api.getSettings();
+        applyDbInfo(info);
     }
-    reconnectDbBtn.hidden = !state.needsReconnect;
-    useBrowserDbBtn.disabled = state.mode === "browser" && !state.needsReconnect;
-    openDbFileBtn.hidden = !state.supportsFilePicker;
-    linkNewDbBtn.hidden = !state.supportsFilePicker;
-    exportDbBtn.disabled = state.needsReconnect;
-    dbPathHint.textContent = state.supportsFilePicker
-        ? "SQLite runs locally in your browser (WASM). Open or save a linked .db/.sqlite/.sqlite3 file on disk, or use Export/Import."
-        : "SQLite runs locally in your browser (WASM). Your browser does not support direct file linking; use Export .db and Import .db.";
+    catch (err) {
+        dbLocation.textContent = "Unavailable";
+        handleApiError(err, settingsStatus);
+    }
 }
 function renderSavedList(items) {
     savedList.replaceChildren();
@@ -98,7 +174,7 @@ function renderSavedList(items) {
         loadBtn.type = "button";
         loadBtn.className = "small";
         loadBtn.textContent = "Load";
-        loadBtn.onclick = () => loadRecord(item.id);
+        loadBtn.onclick = () => void loadRecord(item.id);
         const deleteBtn = document.createElement("button");
         deleteBtn.type = "button";
         deleteBtn.className = "danger small";
@@ -109,45 +185,34 @@ function renderSavedList(items) {
         savedList.appendChild(li);
     }
 }
-function refreshSavedList() {
-    if (!storageReady)
-        return;
-    const state = storage.getState();
-    if (state.needsReconnect && state.fileName) {
-        savedList.replaceChildren();
-        dbStatus.textContent = `Open Settings and click "Reconnect file" to load "${state.fileName}".`;
-        settingsDetails.open = true;
-        return;
-    }
+async function refreshSavedList() {
     try {
-        const items = storage.list(searchInput.value);
+        const items = await api.list(searchInput.value);
         renderSavedList(items);
         dbStatus.textContent = items.length === 1 ? "1 saved encryption." : `${items.length} saved encryptions.`;
     }
-    catch (e) {
+    catch (err) {
         savedList.replaceChildren();
-        dbStatus.textContent = e instanceof Error ? e.message : "Database unavailable.";
+        handleApiError(err, dbStatus);
     }
 }
-function loadRecord(id) {
+async function loadRecord(id) {
     try {
-        const record = storage.get(id);
-        if (!record)
-            throw new Error("Encryption not found.");
+        const record = await api.get(id);
         file.value = "";
         input.value = record.encryption;
         output.value = "";
         lastEncryptedVlt2 = null;
         saveBtn.disabled = true;
-        status.textContent = `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). Enter password and 12-char salt, then click Decrypt.`;
+        status.textContent = `Loaded "${record.label}" (${formatDate(record.encrypted_at)}). Enter encryption password and 12-char salt, then click Decrypt.`;
         dbStatus.textContent = `Loaded "${record.label}".`;
         if (!password.value)
             password.focus();
         else if (!saltInput.value)
             saltInput.focus();
     }
-    catch (e) {
-        dbStatus.textContent = e instanceof Error ? e.message : "Could not load encryption.";
+    catch (err) {
+        handleApiError(err, dbStatus);
     }
 }
 async function deleteRecord(item) {
@@ -155,14 +220,12 @@ async function deleteRecord(item) {
         return;
     dbStatus.textContent = "Deleting…";
     try {
-        const deleted = await storage.remove(item.id);
-        if (!deleted)
-            throw new Error("Encryption not found.");
-        refreshSavedList();
+        await api.remove(item.id);
+        await Promise.all([refreshSavedList(), loadSettings()]);
         dbStatus.textContent = `Deleted "${item.label}".`;
     }
-    catch (e) {
-        dbStatus.textContent = e instanceof Error ? e.message : "Could not delete encryption.";
+    catch (err) {
+        handleApiError(err, dbStatus);
     }
 }
 async function saveToDb() {
@@ -179,55 +242,18 @@ async function saveToDb() {
     saveBtn.disabled = true;
     status.textContent = "Saving…";
     try {
-        // Store only label, salt-free VLT2 ciphertext, and encryption date.
-        const created = await storage.create(label, lastEncryptedVlt2);
+        const created = await api.create(label, lastEncryptedVlt2);
         lastEncryptedVlt2 = null;
-        status.textContent = `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt and password were not stored.`;
-        refreshSavedList();
+        status.textContent = `Saved "${created.label}" (${formatDate(created.encrypted_at)}). Salt and encryption password were not stored.`;
+        await Promise.all([refreshSavedList(), loadSettings()]);
     }
-    catch (e) {
+    catch (err) {
         saveBtn.disabled = false;
-        status.textContent = e instanceof Error ? e.message : "Could not save encryption.";
-    }
-}
-async function runDbAction(action, successMessage) {
-    dbButtons.forEach(b => (b.disabled = true));
-    settingsStatus.textContent = "Working…";
-    try {
-        const state = await action();
-        applyStorageState(state);
-        refreshSavedList();
-        settingsStatus.textContent = successMessage(state);
-    }
-    catch (e) {
-        settingsStatus.textContent = isAbortError(e)
-            ? "Cancelled."
-            : e instanceof Error ? e.message : "Could not update SQLite storage.";
-        applyStorageState(storage.getState());
-    }
-    finally {
-        const state = storage.getState();
-        dbButtons.forEach(b => (b.disabled = false));
-        useBrowserDbBtn.disabled = state.mode === "browser" && !state.needsReconnect;
-        exportDbBtn.disabled = state.needsReconnect;
-    }
-}
-async function initDb() {
-    dbStatus.textContent = "Loading SQLite…";
-    try {
-        const state = await storage.init();
-        storageReady = true;
-        applyStorageState(state);
-        refreshSavedList();
-    }
-    catch (e) {
-        dbLocation.textContent = "Unavailable";
-        dbStatus.textContent = e instanceof Error ? e.message : "Could not initialize SQLite.";
-        settingsStatus.textContent = dbStatus.textContent;
+        handleApiError(err, status);
     }
 }
 async function run(encrypting) {
-    buttons.forEach(b => (b.disabled = true));
+    buttons.forEach((b) => (b.disabled = true));
     saveBtn.disabled = true;
     output.value = "";
     lastEncryptedVlt2 = null;
@@ -235,7 +261,7 @@ async function run(encrypting) {
     try {
         const pw = password.value;
         if (!pw)
-            throw new Error("Enter a password.");
+            throw new Error("Enter an encryption password.");
         if (encrypting && pw.length < 12)
             throw new Error("Use a password of at least 12 characters.");
         const salt = saltInput.value;
@@ -248,12 +274,17 @@ async function run(encrypting) {
             const bytes = new Uint8Array(await f.arrayBuffer());
             const legacy = !encrypting && isVlt1(bytes);
             const result = encrypting ? await encrypt(bytes, pw, salt) : await decrypt(bytes, pw, salt);
-            const name = encrypting ? `${f.name}.vault`
-                : f.name.endsWith(".vault") ? f.name.slice(0, -6) : `decrypted-${f.name}`;
+            const name = encrypting
+                ? `${f.name}.vault`
+                : f.name.endsWith(".vault")
+                    ? f.name.slice(0, -6)
+                    : `decrypted-${f.name}`;
             download(result, name);
             status.textContent = encrypting
                 ? "Encrypted file downloaded (VLT2, salt not embedded)."
-                : legacy ? "Decrypted legacy VLT1 file." : "Decrypted file downloaded.";
+                : legacy
+                    ? "Decrypted legacy VLT1 file."
+                    : "Decrypted file downloaded.";
         }
         else {
             if (!input.value)
@@ -275,13 +306,97 @@ async function run(encrypting) {
             }
         }
     }
-    catch (e) {
-        status.textContent = e instanceof Error ? e.message : "Something went wrong.";
+    catch (err) {
+        status.textContent = err instanceof Error ? err.message : "Something went wrong.";
     }
     finally {
-        buttons.forEach(b => (b.disabled = false));
+        buttons.forEach((b) => (b.disabled = false));
     }
 }
+async function handleSignOut() {
+    try {
+        await api.logout();
+    }
+    catch {
+        // Clear UI state regardless of network failure.
+    }
+    showLogin("Signed out.");
+}
+async function submitPasswordChange(currentEl, newEl, confirmEl, submitBtn, statusEl, isForced) {
+    const currentPassword = currentEl.value;
+    const newPassword = newEl.value;
+    const confirmPassword = confirmEl.value;
+    if (!currentPassword) {
+        statusEl.textContent = "Enter your current password.";
+        currentEl.focus();
+        return;
+    }
+    if (newPassword.length < MIN_LOGIN_PW) {
+        statusEl.textContent = `New password must be at least ${MIN_LOGIN_PW} characters.`;
+        newEl.focus();
+        return;
+    }
+    if (newPassword !== confirmPassword) {
+        statusEl.textContent = "New password and confirmation do not match.";
+        confirmEl.focus();
+        return;
+    }
+    submitBtn.disabled = true;
+    statusEl.textContent = "Updating password…";
+    try {
+        const state = await api.changePassword(currentPassword, newPassword);
+        currentEl.value = newEl.value = confirmEl.value = "";
+        if (isForced) {
+            await showApp(state.username || "admin");
+        }
+        else {
+            statusEl.textContent = "Login password updated.";
+        }
+    }
+    catch (err) {
+        handleApiError(err, statusEl);
+    }
+    finally {
+        submitBtn.disabled = false;
+    }
+}
+loginForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const username = loginUsername.value.trim();
+    const pw = loginPassword.value;
+    if (!username || !pw) {
+        loginStatus.textContent = "Enter both username and password.";
+        return;
+    }
+    loginSubmit.disabled = true;
+    loginStatus.textContent = "Signing in…";
+    try {
+        const state = await api.login(username, pw);
+        loginPassword.value = "";
+        if (state.mustChangePassword) {
+            showForcePasswordChange(state.username || username);
+        }
+        else {
+            await showApp(state.username || username);
+        }
+    }
+    catch (err) {
+        loginStatus.textContent = err instanceof Error ? err.message : "Sign in failed.";
+    }
+    finally {
+        loginSubmit.disabled = false;
+    }
+};
+forcePwForm.onsubmit = (e) => {
+    e.preventDefault();
+    void submitPasswordChange(forceCurrentPw, forceNewPw, forceConfirmPw, forcePwSubmit, forcePwStatus, true);
+};
+settingsPwForm.onsubmit = (e) => {
+    e.preventDefault();
+    void submitPasswordChange(settingsCurrentPw, settingsNewPw, settingsConfirmPw, settingsPwSubmit, settingsPwStatus, false);
+};
+logoutBtn.onclick = () => void handleSignOut();
+forceLogoutBtn.onclick = () => void handleSignOut();
 buttons[0].onclick = () => void run(true);
 buttons[1].onclick = () => void run(false);
 saveBtn.onclick = () => void saveToDb();
@@ -293,48 +408,93 @@ genSaltBtn.onclick = () => {
     status.textContent = "Generated 12-character plain-text salt. Save it safely — it is never stored.";
 };
 saltInput.oninput = updateSaltCount;
-refreshBtn.onclick = refreshSavedList;
+refreshBtn.onclick = () => void refreshSavedList();
 searchInput.oninput = () => {
     window.clearTimeout(searchTimer);
-    searchTimer = window.setTimeout(refreshSavedList, 150);
+    searchTimer = window.setTimeout(() => void refreshSavedList(), 150);
 };
-reconnectDbBtn.onclick = () => void runDbAction(() => storage.reconnectLinkedFile(), s => `Connected to "${s.fileName}".`);
-openDbFileBtn.onclick = () => void runDbAction(() => storage.openDiskFile(), s => `Linked SQLite file "${s.fileName}".`);
-linkNewDbBtn.onclick = () => void runDbAction(() => storage.saveAndLinkDiskFile(), s => `Saved and linked SQLite file "${s.fileName}".`);
-exportDbBtn.onclick = () => {
-    try {
-        const bytes = storage.exportBytes();
-        const name = storage.getState().fileName || "vault.db";
-        download(bytes, name);
-        settingsStatus.textContent = `Exported "${name}".`;
+$("clear").onclick = clearVaultFields;
+dbPathForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const nextPath = dbPathInput.value.trim();
+    if (!nextPath) {
+        settingsStatus.textContent = "Enter a physical SQLite file path.";
+        dbPathInput.focus();
+        return;
     }
-    catch (e) {
-        settingsStatus.textContent = e instanceof Error ? e.message : "Could not export database.";
+    dbPathApplyBtn.disabled = true;
+    settingsStatus.textContent = "Updating SQLite path…";
+    try {
+        const info = await api.setDbPath(nextPath, dbCopyCurrent.checked);
+        dbCopyCurrent.checked = false;
+        applyDbInfo(info);
+        await refreshSavedList();
+        settingsStatus.textContent = `Active SQLite file switched to ${info.dbPath}`;
+    }
+    catch (err) {
+        handleApiError(err, settingsStatus);
+    }
+    finally {
+        dbPathApplyBtn.disabled = false;
+    }
+};
+exportDbBtn.onclick = async () => {
+    exportDbBtn.disabled = true;
+    settingsStatus.textContent = "Exporting…";
+    try {
+        const { blob, fileName } = await api.exportDb();
+        download(blob, fileName);
+        settingsStatus.textContent = `Exported "${fileName}".`;
+    }
+    catch (err) {
+        handleApiError(err, settingsStatus);
+    }
+    finally {
+        exportDbBtn.disabled = false;
     }
 };
 importDbBtn.onclick = () => importDbFile.click();
-importDbFile.onchange = () => {
+importDbFile.onchange = async () => {
     const chosen = importDbFile.files?.[0];
     importDbFile.value = "";
     if (!chosen)
         return;
-    void runDbAction(() => storage.importFileIntoBrowser(chosen), () => `Imported "${chosen.name}" into browser storage.`);
+    importDbBtn.disabled = true;
+    settingsStatus.textContent = "Importing…";
+    try {
+        const info = await api.importDb(chosen);
+        applyDbInfo(info);
+        await refreshSavedList();
+        settingsStatus.textContent = `Imported "${chosen.name}" into ${info.dbPath}`;
+    }
+    catch (err) {
+        handleApiError(err, settingsStatus);
+    }
+    finally {
+        importDbBtn.disabled = false;
+    }
 };
-useBrowserDbBtn.onclick = () => void runDbAction(() => storage.useBrowserStorage(), () => "Switched to browser storage (IndexedDB).");
-$("clear").onclick = () => {
-    password.value = saltInput.value = labelInput.value = input.value = output.value = file.value = "";
-    lastEncryptedVlt2 = null;
-    saveBtn.disabled = true;
+async function bootstrap() {
     updateSaltCount();
-    status.textContent = "";
-};
-updateSaltCount();
-if (!window.isSecureContext) {
-    status.textContent = "Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.";
-    buttons.forEach(b => (b.disabled = true));
-    dbButtons.forEach(b => (b.disabled = true));
-    dbLocation.textContent = "Unavailable (HTTPS required)";
+    if (!window.isSecureContext) {
+        showLogin("Open this page over HTTPS (or localhost). Encryption is unavailable on plain HTTP.");
+        loginSubmit.disabled = true;
+        return;
+    }
+    try {
+        const state = await api.me();
+        if (!state.authenticated) {
+            showLogin();
+        }
+        else if (state.mustChangePassword) {
+            showForcePasswordChange(state.username || "admin");
+        }
+        else {
+            await showApp(state.username || "admin");
+        }
+    }
+    catch (err) {
+        showLogin(err instanceof Error ? err.message : "Could not reach Vault backend.");
+    }
 }
-else {
-    void initDb();
-}
+void bootstrap();
