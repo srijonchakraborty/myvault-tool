@@ -79,13 +79,40 @@ export function validateEncryptionPassword(raw: unknown, requireMinLength: boole
   if (typeof raw !== "string" || !raw) {
     throw new Error("Enter an encryption password.");
   }
+  if (requireMinLength && !raw.trim()) {
+    throw new Error("Encryption password cannot consist only of whitespace.");
+  }
   if (requireMinLength && raw.length < 12) {
     throw new Error("Use an encryption password of at least 12 characters.");
+  }
+  if (requireMinLength && new Set(raw).size < 4) {
+    throw new Error("Use a stronger encryption password with at least 4 distinct characters.");
   }
   if (raw.length > 512) {
     throw new Error("Encryption password is too long.");
   }
   return raw;
+}
+
+export function validateBase64InputSize(raw: unknown, maxDecodedBytes: number, label = "payload"): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error(`Encrypted ${label} must be a non-empty Base64 string.`);
+  }
+  const maxEncodedChars = Math.ceil(maxDecodedBytes / 3) * 4 + 64;
+  if (raw.length > maxEncodedChars) {
+    throw new Error(`Input ${label} exceeds maximum allowed size.`);
+  }
+  return raw;
+}
+
+export function validateOptionalNote(raw: unknown, maxLen = 300): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (hasControlChars(trimmed.replace(/[\r\n\t]/g, " "))) {
+    throw new Error("Custom note must not contain control characters.");
+  }
+  return trimmed.slice(0, maxLen);
 }
 
 export function validateVaultBase64Payload(raw: unknown): string {

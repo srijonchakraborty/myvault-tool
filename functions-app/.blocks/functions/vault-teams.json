@@ -14,6 +14,7 @@
     { "method": "POST", "path": "/vault/teams/members/remove" },
     { "method": "POST", "path": "/vault/teams/directory" }
   ],
+  "rateLimitPerMinute": 30,
   "bodyLimitBytes": 1048576,
   "tags": ["vault", "teams", "orgs", "iam"]
 }

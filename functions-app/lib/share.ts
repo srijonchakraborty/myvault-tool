@@ -24,6 +24,7 @@ const decoder = new TextDecoder();
 export const SHARE_LINKS_COLLECTION = "mr_vault_share_links";
 export const SHARE_CHUNKS_COLLECTION = "mr_vault_share_chunks";
 export const SHARE_CHUNK_BYTES = 384 * 1024; // 384 KiB raw (~512 KiB Base64), safely under 900 KB ctx.db cap
+export const MAX_MAGIC_TOKEN_LENGTH = 4096;
 export const SHARE_MIN_TTL_HOURS = 1;
 export const SHARE_MAX_TTL_HOURS = 168; // 7 days
 export const SHARE_DEFAULT_TTL_HOURS = 24;
@@ -31,6 +32,9 @@ export const SHARE_MIN_USES = 1;
 export const SHARE_MAX_USES = 10;
 export const SHARE_CREATE_RATE_LIMIT = 20; // per 5 min per user
 export const SHARE_KEK_ID = "v1";
+export const SHARE_TEMPLATE_CUSTOM = "VaultCustomLinkShare";
+export const SHARE_TEMPLATE_CLASSIC = "VaultMagicShareLink";
+export const KEYPAIR_SHARE_TEMPLATE = "VaultKeyPairEmailShare";
 
 const IV_LEN = 12;
 const DEK_LEN = 32;
@@ -60,6 +64,16 @@ export interface SealedShareResult {
   payloadByteLength: number;
   payloadSha256: string;
   chunks: SealedShareChunk[];
+}
+
+export function sanitizeShareTemplatePurpose(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === "") {
+    return SHARE_TEMPLATE_CUSTOM;
+  }
+  if (raw === SHARE_TEMPLATE_CUSTOM || raw === SHARE_TEMPLATE_CLASSIC) {
+    return raw;
+  }
+  throw new Error("Unsupported link share email template.");
 }
 
 export function validateRecipientEmail(raw: unknown): string {
@@ -105,8 +119,8 @@ export function extractMagicTokenInput(raw: unknown): string {
     throw new Error("Provide a magic share link or token.");
   }
   const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error("Provide a magic share link or token.");
+  if (!trimmed || trimmed.length > MAX_MAGIC_TOKEN_LENGTH) {
+    throw new Error("Provide a valid magic share link or token.");
   }
   if (/^https?:\/\//i.test(trimmed)) {
     let parsed: URL;
@@ -118,8 +132,8 @@ export function extractMagicTokenInput(raw: unknown): string {
     const fromHash = parsed.hash.replace(/^#(?:share=)?/i, "").trim();
     const fromQuery = (parsed.searchParams.get("share") || "").trim();
     const candidate = fromHash || fromQuery;
-    if (!candidate) {
-      throw new Error("Magic share link does not contain a token.");
+    if (!candidate || candidate.length > MAX_MAGIC_TOKEN_LENGTH) {
+      throw new Error("Magic share link does not contain a valid token.");
     }
     return candidate;
   }
@@ -190,7 +204,7 @@ export async function verifyMagicShareToken(
   grantSecretBytes: Uint8Array,
   now = Date.now()
 ): Promise<MagicShareTokenPayload | null> {
-  if (typeof token !== "string") return null;
+  if (typeof token !== "string" || token.length > MAX_MAGIC_TOKEN_LENGTH) return null;
   const parts = token.split(".");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
 
@@ -227,11 +241,18 @@ function parseMasterKekBytes(masterKekBase64: string): Bytes {
   return keyBytes;
 }
 
+type ShareSealDomain = "SHARE" | "KEYSHARE";
+
+function isZipArchiveBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
 async function deriveShareKek(
   masterKek: Bytes,
   shareId: string,
   ownerUserId: string,
-  kekId: string
+  kekId: string,
+  domain: ShareSealDomain = "SHARE"
 ): Promise<SubtleCryptoKey> {
   const ikm = await crypto.subtle.importKey("raw", masterKek, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
@@ -239,7 +260,7 @@ async function deriveShareKek(
       name: "HKDF",
       hash: "SHA-256",
       salt: toBytes(encoder.encode(shareId)),
-      info: toBytes(encoder.encode(`MRVAULT-SHARE-KEK-${kekId}:${ownerUserId}`)),
+      info: toBytes(encoder.encode(`MRVAULT-${domain}-KEK-${kekId}:${ownerUserId}`)),
     },
     ikm,
     { name: "AES-GCM", length: 256 },
@@ -248,15 +269,26 @@ async function deriveShareKek(
   );
 }
 
-function buildShareDekAad(shareId: string, ownerUserId: string, recipientEmail: string, kekId: string): Bytes {
-  return toBytes(encoder.encode(`MRVAULT-SHARE-DEK|${kekId}|${shareId}|${ownerUserId}|${recipientEmail}`));
+function buildShareDekAad(
+  shareId: string,
+  ownerUserId: string,
+  recipientEmail: string,
+  kekId: string,
+  domain: ShareSealDomain = "SHARE"
+): Bytes {
+  return toBytes(encoder.encode(`MRVAULT-${domain}-DEK|${kekId}|${shareId}|${ownerUserId}|${recipientEmail}`));
 }
 
-function buildShareChunkAad(shareId: string, chunkIndex: number, recipientEmail: string): Bytes {
-  return toBytes(encoder.encode(`MRVAULT-SHARE-CHUNK|${shareId}|${chunkIndex}|${recipientEmail}`));
+function buildShareChunkAad(
+  shareId: string,
+  chunkIndex: number,
+  recipientEmail: string,
+  domain: ShareSealDomain = "SHARE"
+): Bytes {
+  return toBytes(encoder.encode(`MRVAULT-${domain}-CHUNK|${shareId}|${chunkIndex}|${recipientEmail}`));
 }
 
-export async function sealSharePayload(
+async function sealChunkedBytes(
   payloadBytes: Uint8Array,
   meta: {
     shareId: string;
@@ -264,9 +296,16 @@ export async function sealSharePayload(
     recipientEmail: string;
     masterKekBase64: string;
     kekId?: string;
-  }
+  },
+  domain: ShareSealDomain
 ): Promise<SealedShareResult> {
-  validateVltQHeader(payloadBytes);
+  if (domain === "KEYSHARE") {
+    if (!isZipArchiveBytes(payloadBytes)) {
+      throw new Error("Keypair delivery payload must be a valid ZIP archive.");
+    }
+  } else {
+    validateVltQHeader(payloadBytes);
+  }
   const kekId = meta.kekId || SHARE_KEK_ID;
   const masterKek = parseMasterKekBytes(meta.masterKekBase64);
   const dekRaw = new Uint8Array(new ArrayBuffer(DEK_LEN));
@@ -275,13 +314,13 @@ export async function sealSharePayload(
   crypto.getRandomValues(dekIv);
 
   try {
-    const shareKek = await deriveShareKek(masterKek, meta.shareId, meta.ownerUserId, kekId);
+    const shareKek = await deriveShareKek(masterKek, meta.shareId, meta.ownerUserId, kekId, domain);
     const wrappedDekBuf = new Uint8Array(
       await crypto.subtle.encrypt(
         {
           name: "AES-GCM",
           iv: dekIv,
-          additionalData: buildShareDekAad(meta.shareId, meta.ownerUserId, meta.recipientEmail, kekId),
+          additionalData: buildShareDekAad(meta.shareId, meta.ownerUserId, meta.recipientEmail, kekId, domain),
         },
         shareKek,
         dekRaw
@@ -299,7 +338,7 @@ export async function sealSharePayload(
           {
             name: "AES-GCM",
             iv: chunkIv,
-            additionalData: buildShareChunkAad(meta.shareId, chunkIndex, meta.recipientEmail),
+            additionalData: buildShareChunkAad(meta.shareId, chunkIndex, meta.recipientEmail, domain),
           },
           dekKey,
           slice
@@ -328,7 +367,7 @@ export async function sealSharePayload(
   }
 }
 
-export async function openShareChunks(
+async function openChunkedBytes(
   meta: {
     shareId: string;
     ownerUserId: string;
@@ -340,7 +379,8 @@ export async function openShareChunks(
     chunkCount: number;
     masterKekBase64: string;
   },
-  chunks: SealedShareChunk[]
+  chunks: SealedShareChunk[],
+  domain: ShareSealDomain
 ): Promise<Bytes> {
   if (chunks.length !== meta.chunkCount || chunks.length === 0) {
     throw new Error("Shared payload chunks are incomplete or missing.");
@@ -355,12 +395,12 @@ export async function openShareChunks(
   const masterKek = parseMasterKekBytes(meta.masterKekBase64);
   let dekRaw: Uint8Array | null = null;
   try {
-    const shareKek = await deriveShareKek(masterKek, meta.shareId, meta.ownerUserId, meta.kekId || SHARE_KEK_ID);
+    const shareKek = await deriveShareKek(masterKek, meta.shareId, meta.ownerUserId, meta.kekId || SHARE_KEK_ID, domain);
     const dekBuf = await crypto.subtle.decrypt(
       {
         name: "AES-GCM",
         iv: fromBase64(meta.dekIv),
-        additionalData: buildShareDekAad(meta.shareId, meta.ownerUserId, meta.recipientEmail, meta.kekId || SHARE_KEK_ID),
+        additionalData: buildShareDekAad(meta.shareId, meta.ownerUserId, meta.recipientEmail, meta.kekId || SHARE_KEK_ID, domain),
       },
       shareKek,
       fromBase64(meta.wrappedDek)
@@ -376,7 +416,7 @@ export async function openShareChunks(
           {
             name: "AES-GCM",
             iv: fromBase64(chunk.iv),
-            additionalData: buildShareChunkAad(meta.shareId, chunk.chunkIndex, meta.recipientEmail),
+            additionalData: buildShareChunkAad(meta.shareId, chunk.chunkIndex, meta.recipientEmail, domain),
           },
           dekKey,
           fromBase64(chunk.ciphertext)
@@ -399,12 +439,79 @@ export async function openShareChunks(
       zeroize(combined);
       throw new Error("Shared payload failed SHA-256 integrity verification.");
     }
-    validateVltQHeader(combined);
+    if (domain === "KEYSHARE") {
+      if (!isZipArchiveBytes(combined)) {
+        zeroize(combined);
+        throw new Error("Shared keypair archive is invalid.");
+      }
+    } else {
+      validateVltQHeader(combined);
+    }
     return combined;
   } finally {
     zeroize(masterKek);
     zeroize(dekRaw);
   }
+}
+
+export async function sealSharePayload(
+  payloadBytes: Uint8Array,
+  meta: {
+    shareId: string;
+    ownerUserId: string;
+    recipientEmail: string;
+    masterKekBase64: string;
+    kekId?: string;
+  }
+): Promise<SealedShareResult> {
+  return sealChunkedBytes(payloadBytes, meta, "SHARE");
+}
+
+export async function openShareChunks(
+  meta: {
+    shareId: string;
+    ownerUserId: string;
+    recipientEmail: string;
+    wrappedDek: string;
+    dekIv: string;
+    kekId: string;
+    payloadSha256: string;
+    chunkCount: number;
+    masterKekBase64: string;
+  },
+  chunks: SealedShareChunk[]
+): Promise<Bytes> {
+  return openChunkedBytes(meta, chunks, "SHARE");
+}
+
+export async function sealKeypairZipPayload(
+  zipBytes: Uint8Array,
+  meta: {
+    shareId: string;
+    ownerUserId: string;
+    recipientEmail: string;
+    masterKekBase64: string;
+    kekId?: string;
+  }
+): Promise<SealedShareResult> {
+  return sealChunkedBytes(zipBytes, meta, "KEYSHARE");
+}
+
+export async function openKeypairShareChunks(
+  meta: {
+    shareId: string;
+    ownerUserId: string;
+    recipientEmail: string;
+    wrappedDek: string;
+    dekIv: string;
+    kekId: string;
+    payloadSha256: string;
+    chunkCount: number;
+    masterKekBase64: string;
+  },
+  chunks: SealedShareChunk[]
+): Promise<Bytes> {
+  return openChunkedBytes(meta, chunks, "KEYSHARE");
 }
 
 export function computeShareStatus(rec: {

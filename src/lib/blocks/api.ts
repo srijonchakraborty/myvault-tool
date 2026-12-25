@@ -123,11 +123,13 @@ export interface TeamDirectoryUser {
 
 export interface ShareLinkSummary {
   shareId: string;
-  resourceType: "entry" | "file";
+  resourceType: "entry" | "file" | "keypair";
   resourceId: string;
   resourceLabel: string;
+  templatePurpose?: string;
   recipientEmail: string;
   keyFingerprint: string;
+  teamId?: string;
   maxUses: number;
   usesCount: number;
   emailSent: boolean;
@@ -145,10 +147,19 @@ export interface ShareCreateResult {
   emailWarning?: string;
 }
 
+export interface KeyVerificationCodeResult {
+  codeId: string;
+  operation: "download_zip" | "send_zip_email";
+  keyPairId: string;
+  recipientEmail: string;
+  emailSent: boolean;
+  expiresAt: string;
+}
+
 export interface ShareInspectResult {
   share: {
     shareId: string;
-    resourceType: "entry" | "file";
+    resourceType: "entry" | "file" | "keypair";
     resourceLabel: string;
     fileName: string;
     mimeType: string;
@@ -165,7 +176,7 @@ export interface ShareInspectResult {
 }
 
 export interface ShareClaimResult {
-  mode: "entry" | "file";
+  mode: "entry" | "file" | "keypair";
   shareId: string;
   resourceLabel: string;
   keyFingerprint: string;
@@ -174,6 +185,7 @@ export interface ShareClaimResult {
   mimeType?: string;
   sha256?: string;
   encryptedBase64?: string;
+  zipBase64?: string;
   remainingUses: number;
   expiresAt: string;
 }
@@ -311,12 +323,35 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       return callFn("vault/keys/revoke", { action: "revoke", keyPairId }, writeOpts);
     },
 
+    requestKeyVerificationCode(params: {
+      keyPairId: string;
+      operation: "download_zip" | "send_zip_email";
+      recipientEmail?: string;
+    }): Promise<KeyVerificationCodeResult> {
+      return callFn("vault/keys/code/request", { action: "request-code", ...params }, writeOpts);
+    },
+
     exportKeyPair(params: {
       keyPairId: string;
-      stepUpToken: string;
+      codeId: string;
+      verificationCode: string;
+      stepUpToken?: string;
       passphrase?: string;
     }): Promise<{ fileName: string; contentType: string; zipBase64: string; keyFingerprint: string }> {
       return callFn("vault/keys/export", { action: "export", ...params }, writeOpts);
+    },
+
+    sendKeyPairByEmail(params: {
+      keyPairId: string;
+      recipientEmail: string;
+      expiresInHours?: number;
+      maxUses?: number;
+      codeId: string;
+      verificationCode: string;
+      passphrase?: string;
+      stepUpToken?: string;
+    }): Promise<ShareCreateResult & { fileName: string }> {
+      return callFn("vault/keys/send-email", { action: "send-email", ...params }, writeOpts);
     },
 
     encrypt(params: {
@@ -460,6 +495,8 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       expiresInHours?: number;
       maxUses?: number;
       sendEmail?: boolean;
+      templatePurpose?: "VaultCustomLinkShare" | "VaultMagicShareLink";
+      customNote?: string;
       stepUpToken?: string;
     }): Promise<ShareCreateResult> {
       return callFn("vault/share/create", { action: "create", ...params }, writeOpts);

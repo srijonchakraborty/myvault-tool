@@ -48,6 +48,8 @@ const ROUTE_TO_FN = new Map([
   ["vault/keys/import", "vault-keys"],
   ["vault/keys/revoke", "vault-keys"],
   ["vault/keys/export", "vault-keys"],
+  ["vault/keys/code/request", "vault-keys"],
+  ["vault/keys/send-email", "vault-keys"],
   ["vault/encrypt", "vault-encrypt"],
   ["vault/decrypt", "vault-decrypt"],
   ["vault/entries/list", "vault-entries"],
@@ -420,13 +422,50 @@ test("Mr. Vault full E2E: SSO login, keygen, VLTQ encrypt/decrypt, MFA step-up, 
   await page2.click("#sso-login-btn");
   await expect(page2.locator("#app-view")).toBeVisible();
 
-  // Export keypair .zip via MFA step-up
+  // Download keypair .zip via 6-digit email verification code + MFA step-up
   await page2.click("#tab-keys");
   const zipDownloadPromise = page2.waitForEvent("download");
-  await page2.locator("#keys-list .saved-item button", { hasText: "Export .zip (MFA)" }).click();
+  await page2.locator("#keys-list .saved-item button", { hasText: "Download .zip (Code)" }).click();
+  await expect(page2.locator("#key-code-modal")).toBeVisible();
+  await expect(page2.locator("#key-code-confirm-btn")).toBeEnabled();
+  const dlEmail = state.sentMails.at(-1);
+  expect(dlEmail.purpose).toBe("VaultKeyPairVerificationCode");
+  await page2.fill("#key-code-input", dlEmail.bodyDataContext.VerificationCode);
+  await page2.click("#key-code-confirm-btn");
   await completeMfaModal(page2, state.expectedOtp);
   const zipDownload = await zipDownloadPromise;
   expect(zipDownload.suggestedFilename()).toContain("-keypair.zip");
+
+  // Send Public & Private Keypair ZIP to Bob's email via verification code + MFA step-up
+  await page2.locator("#keys-list .saved-item button", { hasText: "Send Keypair (Email)" }).click();
+  await expect(page2.locator("#key-send-modal")).toBeVisible();
+  await page2.fill("#key-send-recipient", "bob@example.com");
+  await page2.click("#key-send-request-code-btn");
+  await expect(page2.locator("#key-send-verify-box")).toBeVisible();
+  const sendCodeEmail = state.sentMails.at(-1);
+  expect(sendCodeEmail.purpose).toBe("VaultKeyPairVerificationCode");
+  await page2.fill("#key-send-code-input", sendCodeEmail.bodyDataContext.VerificationCode);
+  await page2.click("#key-send-confirm-btn");
+  await completeMfaModal(page2, state.expectedOtp);
+  await expect(page2.locator("#key-send-status")).toContainText("Public & Private Keypair ZIP emailed to bob@example.com");
+  const keyMagicLink = await page2.inputValue("#key-send-link-output");
+  await page2.click("#key-send-close-btn");
+
+  const parsedKeyMagic = new URL(keyMagicLink);
+  const localKeyMagicUrl = `${serverHandle.baseUrl}${parsedKeyMagic.pathname}${parsedKeyMagic.hash}`;
+  const bobKeyCtx = await browser.newContext();
+  let bobKeyUser = bob;
+  await attachBlocksRoutes(bobKeyCtx, state, () => bobKeyUser, (u) => { bobKeyUser = u; });
+  const bobKeyPage = await bobKeyCtx.newPage();
+  await bobKeyPage.goto(localKeyMagicUrl);
+  await bobKeyPage.click("#sso-login-btn");
+  await expect(bobKeyPage.locator("#claim-preview-summary")).toContainText("Public & Private Keypair ZIP");
+  const claimedKeyDownloadPromise = bobKeyPage.waitForEvent("download");
+  await bobKeyPage.click("#claim-now-btn");
+  await completeMfaModal(bobKeyPage, state.expectedOtp);
+  const claimedKeyDownload = await claimedKeyDownloadPromise;
+  expect(claimedKeyDownload.suggestedFilename()).toContain("-keypair.zip");
+  await bobKeyCtx.close();
 
   // Encrypt & store a file in Private Blocks Data Storage, then download via MFA step-up
   await page2.click("#tab-crypto");
@@ -462,7 +501,10 @@ test("Mr. Vault full E2E: SSO login, keygen, VLTQ encrypt/decrypt, MFA step-up, 
   await expect(page2.locator("#shares-status")).toContainText("Revoked magic link");
   await expect(page2.locator("#shares-list")).toContainText("revoked");
 
-  // Verify Audit tab renders recorded events
+  // Verify Orgs role selector excludes legacy "clouduser" (H-03) and Audit shows events
+  await page2.click("#tab-teams");
+  const orgRoleOptions = await page2.locator("#org-users-list .member-role-select option").allTextContents();
+  expect(orgRoleOptions).not.toContain("clouduser");
   await page2.click("#tab-audit");
   await expect(page2.locator("#audit-tbody")).toContainText("share_revoke");
   await aliceCtx2.close();

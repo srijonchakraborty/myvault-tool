@@ -8,7 +8,11 @@
     { "method": "POST", "path": "/vault/keys/generate" },
     { "method": "POST", "path": "/vault/keys/import" },
     { "method": "POST", "path": "/vault/keys/revoke" },
-    { "method": "POST", "path": "/vault/keys/export" }
+    { "method": "POST", "path": "/vault/keys/export" },
+    { "method": "POST", "path": "/vault/keys/code/request" },
+    { "method": "POST", "path": "/vault/keys/send-email" }
   ],
-  "tags": ["vault", "keys", "crypto", "mfa"]
+  "rateLimitPerMinute": 20,
+  "bodyLimitBytes": 1048576,
+  "tags": ["vault", "keys", "crypto", "mfa", "mail"]
 }

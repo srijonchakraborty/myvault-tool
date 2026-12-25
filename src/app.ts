@@ -131,6 +131,8 @@ const shareModalDesc = $("share-modal-desc");
 const shareRecipientEmail = $<HTMLInputElement>("share-recipient-email");
 const shareTtlHours = $<HTMLSelectElement>("share-ttl-hours");
 const shareMaxUses = $<HTMLSelectElement>("share-max-uses");
+const shareTemplatePurpose = $<HTMLSelectElement>("share-template-purpose");
+const shareCustomNote = $<HTMLInputElement>("share-custom-note");
 const shareSendEmail = $<HTMLInputElement>("share-send-email");
 const shareModalStatus = $("share-modal-status");
 const shareResultBox = $("share-result-box");
@@ -138,6 +140,35 @@ const shareLinkOutput = $<HTMLTextAreaElement>("share-link-output");
 const shareCopyBtn = $<HTMLButtonElement>("share-copy-btn");
 const shareCreateBtn = $<HTMLButtonElement>("share-create-btn");
 const shareCloseBtn = $<HTMLButtonElement>("share-close-btn");
+
+// Keypair Download Verification Code Modal
+const keyCodeModal = document.getElementById("key-code-modal") as HTMLDialogElement;
+const keyCodeModalDesc = $("key-code-modal-desc");
+const keyCodePassphraseRow = $("key-code-passphrase-row");
+const keyCodePassphrase = $<HTMLInputElement>("key-code-passphrase");
+const keyCodeResendBtn = $<HTMLButtonElement>("key-code-resend-btn");
+const keyCodeInput = $<HTMLInputElement>("key-code-input");
+const keyCodeStatus = $("key-code-status");
+const keyCodeConfirmBtn = $<HTMLButtonElement>("key-code-confirm-btn");
+const keyCodeCancelBtn = $<HTMLButtonElement>("key-code-cancel-btn");
+
+// Send Keypair ZIP by Email Modal
+const keySendModal = document.getElementById("key-send-modal") as HTMLDialogElement;
+const keySendModalDesc = $("key-send-modal-desc");
+const keySendRecipient = $<HTMLInputElement>("key-send-recipient");
+const keySendTtlHours = $<HTMLSelectElement>("key-send-ttl-hours");
+const keySendMaxUses = $<HTMLSelectElement>("key-send-max-uses");
+const keySendPassphraseRow = $("key-send-passphrase-row");
+const keySendPassphrase = $<HTMLInputElement>("key-send-passphrase");
+const keySendRequestCodeBtn = $<HTMLButtonElement>("key-send-request-code-btn");
+const keySendVerifyBox = $("key-send-verify-box");
+const keySendCodeInput = $<HTMLInputElement>("key-send-code-input");
+const keySendConfirmBtn = $<HTMLButtonElement>("key-send-confirm-btn");
+const keySendStatus = $("key-send-status");
+const keySendResultBox = $("key-send-result-box");
+const keySendLinkOutput = $<HTMLTextAreaElement>("key-send-link-output");
+const keySendCopyBtn = $<HTMLButtonElement>("key-send-copy-btn");
+const keySendCloseBtn = $<HTMLButtonElement>("key-send-close-btn");
 
 // MFA & Security controls
 const totpSetupBtn = $<HTMLButtonElement>("totp-setup-btn");
@@ -226,6 +257,12 @@ let pendingMfaResolve: ((token: string | null) => void) | null = null;
 let pendingMfaContext: { purpose: MfaPurpose; resourceId: string; description: string } | null = null;
 let pendingShareTarget: { resourceType: "entry" | "file"; resourceId: string; label: string } | null = null;
 let inspectedShareMeta: ShareInspectResult["share"] | null = null;
+let activeKeyCodeTarget: KeyPairSummary | null = null;
+let activeKeyCodeRequestId = "";
+let activeKeySendTarget: KeyPairSummary | null = null;
+let activeKeySendCodeId = "";
+let clipboardClearTimer: number | null = null;
+let idleClearTimer: number | null = null;
 const PENDING_SHARE_STORAGE_KEY = "mr_vault_pending_share";
 
 function setStatus(el: HTMLElement, message: string, tone: StatusTone = "info"): void {
@@ -256,6 +293,44 @@ function downloadBlob(data: BlobPart, fileName: string, type = "application/octe
   const a = Object.assign(document.createElement("a"), { href: url, download: fileName });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function copySensitiveText(text: string): Promise<void> {
+  await navigator.clipboard.writeText(text);
+  if (clipboardClearTimer !== null) {
+    window.clearTimeout(clipboardClearTimer);
+  }
+  clipboardClearTimer = window.setTimeout(() => {
+    clipboardClearTimer = null;
+    if (document.hasFocus() && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText("").catch(() => {});
+    }
+  }, 45_000);
+}
+
+function clearSensitiveWorkspaceState(): void {
+  passwordInput.value = "";
+  saltInput.value = "";
+  inputText.value = "";
+  outputText.value = "";
+  fileInput.value = "";
+  saveLabelInput.value = "";
+  vaultKeyPassphrase.value = "";
+  externalPubFile.value = "";
+  externalKeyFile.value = "";
+  keyPassphraseInput.value = "";
+  loadedExternalPubJson = "";
+  loadedExternalKeyJson = "";
+  claimMagicInput.value = "";
+  claimPreviewBox.hidden = true;
+  inspectedShareMeta = null;
+  backupCodesOutput.textContent = "";
+  backupCodesOutput.hidden = true;
+  totpSetupOutput.textContent = "";
+  totpSetupOutput.hidden = true;
+  copyOutputBtn.disabled = true;
+  setDecryptTarget(null);
+  updateSaltCount();
 }
 
 function formatDate(iso: string): string {
@@ -470,9 +545,16 @@ function renderKeysList(items: KeyPairSummary[]): void {
     const expBtn = document.createElement("button");
     expBtn.type = "button";
     expBtn.className = "small";
-    expBtn.textContent = "Export .zip (MFA)";
+    expBtn.textContent = "Download .zip (Code)";
     expBtn.disabled = !canAdminKey;
-    expBtn.onclick = () => void handleExportKey(kp);
+    expBtn.onclick = () => void openKeyCodeModal(kp);
+
+    const emailBtn = document.createElement("button");
+    emailBtn.type = "button";
+    emailBtn.className = "plain small";
+    emailBtn.textContent = "Send Keypair (Email)";
+    emailBtn.disabled = !canAdminKey || kp.status === "revoked";
+    emailBtn.onclick = () => openKeySendModal(kp);
 
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
@@ -481,7 +563,7 @@ function renderKeysList(items: KeyPairSummary[]): void {
     revokeBtn.disabled = kp.status === "revoked" || !canAdminKey;
     revokeBtn.onclick = () => void handleRevokeKey(kp);
 
-    actions.append(pubBtn, expBtn, revokeBtn);
+    actions.append(pubBtn, expBtn, emailBtn, revokeBtn);
     li.append(meta, actions);
     keysList.appendChild(li);
   }
@@ -498,24 +580,222 @@ async function refreshKeys(): Promise<void> {
   }
 }
 
-async function handleExportKey(kp: KeyPairSummary): Promise<void> {
-  const token = await requestMfaStepUp(
-    "key_export",
-    kp.id,
-    `Export keypair "${kp.label}" (.zip containing private key).`
-  );
-  if (token === null) return;
-  const passphrase = kp.hasPassphraseLayer ? vaultKeyPassphrase.value || window.prompt("Enter key-protection passphrase:") || "" : undefined;
-  setStatus(keysStatus, "Exporting sealed keypair…", "info");
+async function issueDownloadVerificationCode(kp: KeyPairSummary): Promise<void> {
+  keyCodeResendBtn.disabled = true;
+  keyCodeConfirmBtn.disabled = true;
+  setStatus(keyCodeStatus, "Emailing Public & Private Key ZIP verification code…", "info");
   try {
-    const res = await api.exportKeyPair({ keyPairId: kp.id, stepUpToken: token, passphrase });
-    downloadBlob(base64ToBytes(res.zipBase64), res.fileName, res.contentType);
-    setStatus(keysStatus, `Exported "${res.fileName}" after MFA verification.`, "success");
-    await refreshAudit();
+    const res = await api.requestKeyVerificationCode({
+      keyPairId: kp.id,
+      operation: "download_zip",
+    });
+    activeKeyCodeRequestId = res.codeId;
+    keyCodeConfirmBtn.disabled = false;
+    setStatus(
+      keyCodeStatus,
+      `Verification code sent for "Public & Private Key ZIP Download" (expires ${formatDate(res.expiresAt)}).`,
+      "success"
+    );
   } catch (err) {
-    setStatus(keysStatus, err instanceof Error ? err.message : "Export failed.", "error");
+    setStatus(keyCodeStatus, err instanceof Error ? err.message : "Could not send verification code.", "error");
+  } finally {
+    keyCodeResendBtn.disabled = false;
   }
 }
+
+async function openKeyCodeModal(kp: KeyPairSummary): Promise<void> {
+  activeKeyCodeTarget = kp;
+  activeKeyCodeRequestId = "";
+  keyCodeModalDesc.textContent = `Keypair "${kp.label}" · Purpose: Public & Private Keypair ZIP Download (FP ${kp.keyFingerprint.slice(0, 14)}…).`;
+  keyCodePassphraseRow.hidden = !kp.hasPassphraseLayer;
+  keyCodePassphrase.value = kp.hasPassphraseLayer ? vaultKeyPassphrase.value : "";
+  keyCodeInput.value = "";
+  keyCodeConfirmBtn.disabled = true;
+  keyCodeModal.showModal();
+  await issueDownloadVerificationCode(kp);
+  keyCodeInput.focus();
+}
+
+keyCodeResendBtn.onclick = async () => {
+  if (!activeKeyCodeTarget) return;
+  await issueDownloadVerificationCode(activeKeyCodeTarget);
+};
+
+keyCodeCancelBtn.onclick = () => {
+  if (keyCodeModal.open) keyCodeModal.close();
+  activeKeyCodeTarget = null;
+  activeKeyCodeRequestId = "";
+  keyCodePassphrase.value = "";
+  keyCodeInput.value = "";
+};
+
+keyCodeConfirmBtn.onclick = async () => {
+  if (!activeKeyCodeTarget || !activeKeyCodeRequestId) return;
+  const kp = activeKeyCodeTarget;
+  const code = keyCodeInput.value.trim();
+  if (!/^\d{6,8}$/.test(code)) {
+    setStatus(keyCodeStatus, "Enter the 6-digit verification code sent to your email.", "error");
+    return;
+  }
+
+  let stepUpToken = "";
+  if (mfaStepUpEnabled) {
+    if (keyCodeModal.open) keyCodeModal.close();
+    const token = await requestMfaStepUp(
+      "key_export",
+      kp.id,
+      `Export keypair "${kp.label}" (.zip containing private key).`
+    );
+    keyCodeModal.showModal();
+    if (token === null) return;
+    stepUpToken = token;
+  }
+
+  keyCodeConfirmBtn.disabled = true;
+  setStatus(keyCodeStatus, "Verifying code & sealing keypair ZIP…", "info");
+  try {
+    const passphrase = kp.hasPassphraseLayer ? keyCodePassphrase.value : undefined;
+    const res = await api.exportKeyPair({
+      keyPairId: kp.id,
+      codeId: activeKeyCodeRequestId,
+      verificationCode: code,
+      stepUpToken: stepUpToken || undefined,
+      passphrase,
+    });
+    downloadBlob(base64ToBytes(res.zipBase64), res.fileName, res.contentType);
+    if (keyCodeModal.open) keyCodeModal.close();
+    activeKeyCodeTarget = null;
+    activeKeyCodeRequestId = "";
+    keyCodePassphrase.value = "";
+    keyCodeInput.value = "";
+    setStatus(keysStatus, `Downloaded "${res.fileName}" after Public & Private Key ZIP code verification.`, "success");
+    await refreshAudit();
+  } catch (err) {
+    keyCodeConfirmBtn.disabled = false;
+    setStatus(keyCodeStatus, err instanceof Error ? err.message : "Keypair ZIP download failed.", "error");
+  }
+};
+
+function openKeySendModal(kp: KeyPairSummary): void {
+  activeKeySendTarget = kp;
+  activeKeySendCodeId = "";
+  keySendModalDesc.textContent = `Deliver "${kp.label}" (vault-pqc.pub.json + vault-pqc.key.json ZIP) to an authorized recipient email.`;
+  keySendRecipient.value = "";
+  keySendTtlHours.value = "24";
+  keySendMaxUses.value = "1";
+  keySendPassphraseRow.hidden = !kp.hasPassphraseLayer;
+  keySendPassphrase.value = kp.hasPassphraseLayer ? vaultKeyPassphrase.value : "";
+  keySendCodeInput.value = "";
+  keySendVerifyBox.hidden = true;
+  keySendResultBox.hidden = true;
+  keySendLinkOutput.value = "";
+  keySendConfirmBtn.disabled = false;
+  setStatus(keySendStatus, "");
+  keySendModal.showModal();
+  keySendRecipient.focus();
+}
+
+keySendCloseBtn.onclick = () => {
+  if (keySendModal.open) keySendModal.close();
+  activeKeySendTarget = null;
+  activeKeySendCodeId = "";
+  keySendPassphrase.value = "";
+  keySendCodeInput.value = "";
+};
+
+keySendCopyBtn.onclick = async () => {
+  if (!keySendLinkOutput.value) return;
+  await copySensitiveText(keySendLinkOutput.value);
+  setStatus(keySendStatus, "Keypair claim link copied to clipboard (auto-clears in 45s).", "success");
+};
+
+keySendRequestCodeBtn.onclick = async () => {
+  if (!activeKeySendTarget) return;
+  const recipientEmail = keySendRecipient.value.trim();
+  if (!recipientEmail || !recipientEmail.includes("@")) {
+    setStatus(keySendStatus, "Enter a valid recipient email address first.", "error");
+    return;
+  }
+  keySendRequestCodeBtn.disabled = true;
+  setStatus(keySendStatus, "Sending Public & Private Key ZIP verification code to your email…", "info");
+  try {
+    const res = await api.requestKeyVerificationCode({
+      keyPairId: activeKeySendTarget.id,
+      operation: "send_zip_email",
+      recipientEmail,
+    });
+    activeKeySendCodeId = res.codeId;
+    keySendVerifyBox.hidden = false;
+    keySendConfirmBtn.disabled = false;
+    setStatus(
+      keySendStatus,
+      `Verification code sent to your account email for sending "${activeKeySendTarget.label}" to ${recipientEmail}.`,
+      "success"
+    );
+    keySendCodeInput.focus();
+  } catch (err) {
+    setStatus(keySendStatus, err instanceof Error ? err.message : "Could not send verification code.", "error");
+  } finally {
+    keySendRequestCodeBtn.disabled = false;
+  }
+};
+
+keySendConfirmBtn.onclick = async () => {
+  if (!activeKeySendTarget || !activeKeySendCodeId) return;
+  const kp = activeKeySendTarget;
+  const recipientEmail = keySendRecipient.value.trim();
+  const code = keySendCodeInput.value.trim();
+  if (!recipientEmail || !recipientEmail.includes("@")) {
+    setStatus(keySendStatus, "Enter a valid recipient email address.", "error");
+    return;
+  }
+  if (!/^\d{6,8}$/.test(code)) {
+    setStatus(keySendStatus, "Enter the 6-digit verification code sent to your email.", "error");
+    return;
+  }
+
+  let stepUpToken = "";
+  if (mfaStepUpEnabled) {
+    if (keySendModal.open) keySendModal.close();
+    const token = await requestMfaStepUp(
+      "key_export",
+      kp.id,
+      `Send keypair "${kp.label}" ZIP to ${recipientEmail}.`
+    );
+    keySendModal.showModal();
+    if (token === null) return;
+    stepUpToken = token;
+  }
+
+  keySendConfirmBtn.disabled = true;
+  setStatus(keySendStatus, "Verifying code & emailing sealed keypair ZIP link…", "info");
+  try {
+    const passphrase = kp.hasPassphraseLayer ? keySendPassphrase.value : undefined;
+    const res = await api.sendKeyPairByEmail({
+      keyPairId: kp.id,
+      recipientEmail,
+      expiresInHours: Number(keySendTtlHours.value),
+      maxUses: Number(keySendMaxUses.value),
+      codeId: activeKeySendCodeId,
+      verificationCode: code,
+      passphrase,
+      stepUpToken: stepUpToken || undefined,
+    });
+    keySendLinkOutput.value = res.magicLink;
+    keySendResultBox.hidden = false;
+    setStatus(
+      keySendStatus,
+      res.emailSent
+        ? `Public & Private Keypair ZIP emailed to ${res.share.recipientEmail} (expires ${formatDate(res.share.expiresAt)}).`
+        : `Keypair claim link created, but email failed (${res.emailWarning || "Blocks Mail unavailable"}). Copy the link below manually.`,
+      res.emailSent ? "success" : "warning"
+    );
+    await Promise.all([refreshShares(), refreshAudit()]);
+  } catch (err) {
+    keySendConfirmBtn.disabled = false;
+    setStatus(keySendStatus, err instanceof Error ? err.message : "Could not send keypair ZIP.", "error");
+  }
+};
 
 async function handleRevokeKey(kp: KeyPairSummary): Promise<void> {
   if (!window.confirm(`Revoke "${kp.label}"? It will remain available for MFA-gated decryption of old data, but blocked for new encryptions.`)) return;
@@ -759,6 +1039,8 @@ function openShareModal(target: { resourceType: "entry" | "file"; resourceId: st
   shareRecipientEmail.value = "";
   shareTtlHours.value = "24";
   shareMaxUses.value = "1";
+  shareTemplatePurpose.value = "VaultCustomLinkShare";
+  shareCustomNote.value = "";
   shareSendEmail.checked = true;
   shareResultBox.hidden = true;
   shareLinkOutput.value = "";
@@ -775,8 +1057,8 @@ shareCloseBtn.onclick = () => {
 
 shareCopyBtn.onclick = async () => {
   if (!shareLinkOutput.value) return;
-  await navigator.clipboard.writeText(shareLinkOutput.value);
-  setStatus(shareModalStatus, "One-time magic link copied to clipboard.", "success");
+  await copySensitiveText(shareLinkOutput.value);
+  setStatus(shareModalStatus, "One-time magic link copied to clipboard (auto-clears in 45s).", "success");
 };
 
 shareCreateBtn.onclick = async () => {
@@ -808,6 +1090,8 @@ shareCreateBtn.onclick = async () => {
       expiresInHours: Number(shareTtlHours.value),
       maxUses: Number(shareMaxUses.value),
       sendEmail: shareSendEmail.checked,
+      templatePurpose: shareTemplatePurpose.value === "VaultMagicShareLink" ? "VaultMagicShareLink" : "VaultCustomLinkShare",
+      customNote: shareCustomNote.value.trim() || undefined,
       stepUpToken: stepUpToken || undefined,
     });
 
@@ -916,8 +1200,14 @@ async function inspectMagicShare(rawToken: string): Promise<void> {
     const res = await api.inspectShare(token);
     const s = res.share;
     inspectedShareMeta = s;
+    const resourceKindLabel =
+      s.resourceType === "keypair"
+        ? "Public & Private Keypair ZIP"
+        : s.resourceType === "file"
+          ? "Encrypted File"
+          : "Encrypted Text";
     claimPreviewSummary.textContent =
-      `${s.resourceType === "file" ? "Encrypted File" : "Encrypted Text"}: "${s.resourceLabel}" · From: ${s.senderDisplayName} · Recipient: ${s.recipientEmail} · Remaining claims: ${s.remainingUses}/${s.maxUses} · Status: ${s.status} · Expires: ${formatDate(s.expiresAt)}`;
+      `${resourceKindLabel}: "${s.resourceLabel}" · From: ${s.senderDisplayName} · Recipient: ${s.recipientEmail} · Remaining claims: ${s.remainingUses}/${s.maxUses} · Status: ${s.status} · Expires: ${formatDate(s.expiresAt)}`;
     claimPreviewBox.hidden = false;
     claimNowBtn.disabled = s.status !== "active";
     setStatus(
@@ -956,7 +1246,18 @@ async function claimMagicShare(): Promise<void> {
 
     setStatus(claimStatus, "Verifying MFA and unsealing VLTQ payload…", "info");
     const res = await api.claimShare(rawToken, stepUpToken || undefined);
-    if (res.mode === "file" && res.encryptedBase64) {
+    if (res.mode === "keypair" && res.zipBase64) {
+      downloadBlob(
+        base64ToBytes(res.zipBase64),
+        res.fileName || `${res.resourceLabel || "vault-pqc"}-keypair.zip`,
+        "application/zip"
+      );
+      setStatus(
+        claimStatus,
+        `Downloaded shared Public & Private Keypair ZIP "${res.fileName}" (remaining claims: ${res.remainingUses}). Extract and store vault-pqc.key.json securely.`,
+        "success"
+      );
+    } else if (res.mode === "file" && res.encryptedBase64) {
       downloadBlob(
         base64ToBytes(res.encryptedBase64),
         res.fileName || `${res.resourceLabel || "shared"}.vault`,
@@ -992,10 +1293,9 @@ function capturePendingMagicLinkFromUrl(): string | null {
   try {
     const url = new URL(window.location.href);
     if (url.pathname === "/login/callback") return null;
-    const queryToken = (url.searchParams.get("share") || "").trim();
     const rawHash = url.hash.replace(/^#(?:share=)?/i, "").trim();
     const looksLikeToken = /^[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/.test(rawHash);
-    const token = queryToken || (url.pathname.startsWith("/share") || looksLikeToken ? rawHash : "");
+    const token = url.pathname.startsWith("/share") || looksLikeToken ? rawHash : "";
     if (token) {
       sessionStorage.setItem(PENDING_SHARE_STORAGE_KEY, token);
       window.history.replaceState({}, document.title, "/");
@@ -1196,7 +1496,7 @@ function renderOrgDirectoryUsers(users: TeamDirectoryUser[], orgId: string): voi
     actions.className = "saved-actions";
     const roleSelect = document.createElement("select");
     roleSelect.className = "member-role-select";
-    for (const slug of ["vault-org-admin", "vault-member", "vault-viewer", "clouduser"]) {
+    for (const slug of ["vault-org-admin", "vault-member", "vault-viewer"]) {
       const opt = document.createElement("option");
       opt.value = slug;
       opt.textContent = slug;
@@ -1305,6 +1605,7 @@ async function handleSwitchOrganization(organizationId: string): Promise<void> {
     }
     selectedTeamId = "";
     teamDetailBox.hidden = true;
+    clearSensitiveWorkspaceState();
     await Promise.all([
       refreshOrgsAndUsers(),
       refreshTeams(),
@@ -1538,6 +1839,8 @@ ssoLoginBtn.onclick = async () => {
 };
 
 logoutBtn.onclick = async () => {
+  clearSensitiveWorkspaceState();
+  sessionStorage.removeItem(PENDING_SHARE_STORAGE_KEY);
   await signOut();
   appView.hidden = true;
   loginView.hidden = false;
@@ -1701,27 +2004,14 @@ decBtn.onclick = async () => {
 };
 
 clearBtn.onclick = () => {
-  passwordInput.value = "";
-  saltInput.value = "";
-  inputText.value = "";
-  outputText.value = "";
-  fileInput.value = "";
-  saveLabelInput.value = "";
-  vaultKeyPassphrase.value = "";
-  externalPubFile.value = "";
-  externalKeyFile.value = "";
-  loadedExternalPubJson = "";
-  loadedExternalKeyJson = "";
-  copyOutputBtn.disabled = true;
-  setDecryptTarget(null);
-  updateSaltCount();
+  clearSensitiveWorkspaceState();
   setStatus(statusEl, "");
 };
 
 copyOutputBtn.onclick = async () => {
   if (!outputText.value) return;
-  await navigator.clipboard.writeText(outputText.value);
-  setStatus(statusEl, "Result copied.", "success");
+  await copySensitiveText(outputText.value);
+  setStatus(statusEl, "Result copied to clipboard (auto-clears in 45s).", "success");
 };
 
 keyGenForm.onsubmit = async (e) => {
@@ -2085,6 +2375,20 @@ async function bootstrap(): Promise<void> {
     mfaStepUpEnabled = true;
     setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
   }
+  const scheduleIdleClear = () => {
+    if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
+    idleClearTimer = window.setTimeout(() => {
+      if (!appView.hidden) {
+        clearSensitiveWorkspaceState();
+        setStatus(statusEl, "Cleared sensitive inputs after 15 minutes of inactivity.", "info");
+      }
+    }, 15 * 60_000);
+  };
+  for (const evt of ["pointerdown", "keydown"] as const) {
+    window.addEventListener(evt, scheduleIdleClear, { passive: true });
+  }
+  scheduleIdleClear();
+
   await Promise.all([
     refreshOrgsAndUsers(),
     refreshTeams(),

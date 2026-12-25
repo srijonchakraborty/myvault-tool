@@ -21,8 +21,39 @@ declare global {
 
 const runtimeOverride = typeof window !== "undefined" ? window.__MR_VAULT_BLOCKS_CONFIG__ ?? {} : {};
 
+function validateAllowedOrigin(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    const isTrustedHost =
+      host.endsWith(".slsblx.com") ||
+      host.endsWith(".seliseblocks.com") ||
+      host === "localhost" ||
+      host === "127.0.0.1";
+    if (!isTrustedHost) return "";
+    if (parsed.protocol === "https:") return parsed.origin;
+    if (parsed.protocol === "http:" && (host === "localhost" || host === "127.0.0.1")) {
+      return parsed.origin;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+function validateRedirectPath(raw: unknown): string {
+  if (typeof raw !== "string") return "/login/callback";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("@")) {
+    return "/login/callback";
+  }
+  return trimmed;
+}
+
 function resolveApiUrl(): string {
-  if (runtimeOverride.apiUrl) return runtimeOverride.apiUrl;
+  const overrideApi = validateAllowedOrigin(runtimeOverride.apiUrl);
+  if (overrideApi) return overrideApi;
   if (typeof window !== "undefined") {
     const host = window.location.hostname.toLowerCase();
     // Custom app domains must use blocksapi.<registrable-domain> so session cookies share the site.
@@ -35,15 +66,15 @@ function resolveApiUrl(): string {
 
 export const blocksConfig: BlocksAppConfig = {
   apiUrl: resolveApiUrl(),
-  functionsApiUrl: runtimeOverride.functionsApiUrl || "https://os.seliseblocks.com",
+  functionsApiUrl: validateAllowedOrigin(runtimeOverride.functionsApiUrl) || "https://os.seliseblocks.com",
   xBlocksKey: runtimeOverride.xBlocksKey || "D3624fe80c197453893d2dbc478e8e76d",
   appDomain:
-    runtimeOverride.appDomain ||
+    validateAllowedOrigin(runtimeOverride.appDomain) ||
     (typeof window !== "undefined" ? window.location.origin : "https://dxtabn-exboa.slsblx.com"),
-  oidcUrl: runtimeOverride.oidcUrl || "https://iam.seliseblocks.com",
+  oidcUrl: validateAllowedOrigin(runtimeOverride.oidcUrl) || "https://iam.seliseblocks.com",
   oidcClientId: runtimeOverride.oidcClientId || "8db01e2d-14dc-4061-bd80-fbd844ed7d14",
   oidcScope: runtimeOverride.oidcScope || "openid profile offline_access",
-  redirectPath: runtimeOverride.redirectPath || "/login/callback",
+  redirectPath: validateRedirectPath(runtimeOverride.redirectPath),
 };
 
 export function getRedirectUri(): string {

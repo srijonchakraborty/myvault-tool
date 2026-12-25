@@ -201,9 +201,21 @@ export function createInMemoryPlatformState(overrides = {}) {
               }
               return { insertedIds: ids };
             },
-            async updateOne(filter, update) {
+            async updateOne(filter, update, opts = {}) {
               const idx = arr.findIndex((d) => matchesFilter(d, filter));
-              if (idx < 0) return { matchedCount: 0, modifiedCount: 0, upsertedId: null };
+              if (idx < 0) {
+                if (opts?.upsert) {
+                  const id = `oid-${seq++}`;
+                  const inserted = {
+                    _id: id,
+                    ...structuredClone(filter && typeof filter === "object" ? filter : {}),
+                    ...(update.$set ? structuredClone(update.$set) : {}),
+                  };
+                  arr.push(inserted);
+                  return { matchedCount: 0, modifiedCount: 0, upsertedId: id };
+                }
+                return { matchedCount: 0, modifiedCount: 0, upsertedId: null };
+              }
               const target = arr[idx];
               if (update.$set) Object.assign(target, structuredClone(update.$set));
               if (update.$inc) {
@@ -350,6 +362,13 @@ export function createInMemoryPlatformState(overrides = {}) {
               sentMails.push(structuredClone(req));
               return { isSuccess: true, messageId: `mail-${seq++}` };
             },
+            async sendToAny(req) {
+              if (state.mailMode === "fail") {
+                throw new Error("Blocks Mail 403 Forbidden: missing blocks-logic::mail::send-any");
+              }
+              sentMails.push(structuredClone(req));
+              return { isSuccess: true, messageId: `mail-${seq++}` };
+            },
           },
           data: {
             collection(schemaName) {
@@ -375,7 +394,6 @@ export function createInMemoryPlatformState(overrides = {}) {
                 if (schemaName === "VaultAuditLog") return false;
                 if (rec.CreatedBy === callerId) return true;
                 if (schemaName === "VaultTeamMember") {
-                  if (rec.userId === callerId) return true;
                   const t = getGwMap("VaultTeam").get(rec.teamId);
                   return Boolean(t && t.ownerUserId === callerId);
                 }
@@ -390,7 +408,6 @@ export function createInMemoryPlatformState(overrides = {}) {
                 if (schemaName === "VaultAuditLog") return false;
                 if (rec.CreatedBy === callerId) return true;
                 if (schemaName === "VaultTeamMember") {
-                  if (rec.userId === callerId) return true;
                   const t = getGwMap("VaultTeam").get(rec.teamId);
                   return Boolean(t && t.ownerUserId === callerId);
                 }
@@ -444,6 +461,23 @@ export function createInMemoryPlatformState(overrides = {}) {
               async grantAccess(req) {
                 if (!dirGrants.has(req.resourceId)) dirGrants.set(req.resourceId, new Set());
                 if (req.principalId) dirGrants.get(req.resourceId).add(req.principalId);
+                return { isSuccess: true };
+              },
+              async accessPolicies(resourceId) {
+                const set = dirGrants.get(resourceId) || new Set();
+                return [...set].map((principalId) => ({
+                  policyItemId: `pol:${resourceId}:${principalId}`,
+                  principalType: "User",
+                  principalId,
+                  permission: "Download",
+                }));
+              },
+              async revokeAccess({ policyItemId, resourceId }) {
+                const set = dirGrants.get(resourceId);
+                if (set && typeof policyItemId === "string" && policyItemId.startsWith(`pol:${resourceId}:`)) {
+                  const uid = policyItemId.slice(`pol:${resourceId}:`.length);
+                  set.delete(uid);
+                }
                 return { isSuccess: true };
               },
             },

@@ -48,8 +48,9 @@ These guardrails are mandatory on branch `mr-vault`. Automated checks live in [t
 
 - **Signed-in + recipient email binding:** `vault-share` must stay `visibility: "signed-in"`. Every `inspect` and `claim` checks `caller.email.toLowerCase() === share.recipientEmail` (or email-shaped `userName` when email claim is omitted).
 - **Hash-only token persistence:** Store only `SHA-256(magicToken)` (`tokenHash`) in `mr_vault_share_links`. Never store raw magic tokens in Data Gateway, Function DB, or audit logs.
-- **Fragment transport:** Magic links use `/share#<token>` (with `?share=<token>` parser fallback) so browsers do not send the token in `Referer` headers or web server access logs; the SPA clears the URL fragment into `sessionStorage` immediately on load.
-- **Never share secrets:** Passwords, 12-char salts, plaintext contents, and private keys are never included in share payloads, magic links, or `VaultMagicShareLink` emails.
+- **Fragment transport:** Magic links use fragment-only `/share#<token>` URLs so browsers do not send the token in `Referer` headers or web server access logs; the SPA clears the URL fragment into `sessionStorage` immediately on load and clears it on sign-out.
+- **Never share secrets:** Passwords, 12-char salts, plaintext contents, and unsealed private keys are never included in plain magic links, custom share emails (`VaultCustomLinkShare` / `VaultMagicShareLink`), or keypair delivery emails (`VaultKeyPairEmailShare`).
+- **Keypair verification code:** Both downloading and emailing a Public & Private Keypair ZIP require an email-delivered 6-digit single-use verification code (`VaultKeyPairVerificationCode`, hashed in `mr_vault_key_codes`, 10-min TTL, max 5 attempts) in addition to MFA step-up when enabled.
 - **Chunked server sealing & immediate revocation:** Shared VLTQ bytes are sealed into 384 KiB chunks in `mr_vault_share_chunks` with a KEK-wrapped DEK; revoking a share sets `revokedAt` and deletes all chunks immediately.
 - **Atomic claim limits:** `claim` validates expiry, non-revocation, and SHA-256 integrity, and atomically increments `usesCount` under `usesCount < maxUses` before returning bytes.
 - **Two-sided MFA step-up:** `share_create` (on stored resources) and `share_claim` both require `requireMfaStepUp`.

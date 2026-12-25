@@ -6,10 +6,10 @@
 flowchart TB
   Browser["Browser SPA (Zero-Crypto FE)\n@seliseblocks/client"]
   IAM["SELISE Blocks IAM\nOIDC SSO + MFA (TOTP / Email OTP)"]
-  Mail["SELISE Blocks Mail\nVaultMagicShareLink Template"]
-  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + MFA Guard + Magic Share"]
-  Secrets["Blocks Secrets\nVAULT_KEY_ENCRYPTION_MASTER_KEY\nVAULT_MFA_GRANT_SECRET"]
-  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes | mr_vault_team_members\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
+  Mail["SELISE Blocks Mail\nVaultCustomLinkShare | VaultMagicShareLink\nVaultKeyPairVerificationCode | VaultKeyPairEmailShare"]
+  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + Key Codes + MFA Guard + Magic Share"]
+  Secrets["Blocks Secrets\nVAULT_KEY_ENCRYPTION_MASTER_KEY (_V2)\nVAULT_MFA_GRANT_SECRET"]
+  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes | mr_vault_key_codes\nmr_vault_teams | mr_vault_team_members\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
   Gateway["Blocks Data Gateway (Custom RLS)\nVaultEntry | VaultKeyPair | VaultFile\nVaultShareLink | VaultTeam | VaultTeamMember | VaultAuditLog"]
   Storage["Blocks Data Storage (Azure, Private)\nPersonal (Creator-only) & Team ACL Dirs\nEncrypted .vault files"]
 
@@ -38,7 +38,7 @@ flowchart TB
    - Proxies encrypted file downloads and shared item claims so every access enforces MFA step-up and writes an audit event.
 4. **Backend-only Function DB (`ctx.db`):**
    - Completely unreachable directly from browsers or GraphQL.
-   - Stores `mr_vault_key_envelopes`, `mr_vault_mfa_challenges`, `mr_vault_mfa_grants` (hashed single-use `jti`), `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ chunks).
+   - Authoritative store for `mr_vault_teams` & `mr_vault_team_members`, plus `mr_vault_key_envelopes`, `mr_vault_key_codes` (SHA-256 hashed 6-digit Public & Private Key ZIP verification codes), `mr_vault_mfa_challenges`, `mr_vault_mfa_grants`, `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ or keypair ZIP chunks).
 5. **Blocks Data Gateway (owner & team-scoped RLS):**
    - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultTeam`, `VaultTeamMember`, and `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) using `CreatedBy == UserId` and `EXISTS_IN VaultTeamMember` rules plus organization scoping (`orgId`).
    - Never holds plaintext passwords, salts, raw private keys, raw magic tokens, or wrapped envelopes.

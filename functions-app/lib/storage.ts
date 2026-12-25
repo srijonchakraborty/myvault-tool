@@ -32,6 +32,25 @@ export function extractItems(response: unknown, schemaName: string): Record<stri
   return [];
 }
 
+export async function listAllCollectionItems(
+  ctx: FnContext,
+  schemaName: string,
+  fields: string[],
+  pageSize = 100,
+  maxPages = 50
+): Promise<Record<string, unknown>[]> {
+  const col = ctx.blocks.data.collection<Record<string, unknown>>(schemaName);
+  const all: Record<string, unknown>[] = [];
+  for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
+    const res = await col.list({ pageNo, pageSize, fields });
+    const batch = extractItems(res, schemaName);
+    if (batch.length === 0) break;
+    all.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return all;
+}
+
 export function extractSingleItem(response: unknown, schemaName: string): Record<string, unknown> | null {
   const items = extractItems(response, schemaName);
   if (items.length > 0) return items[0];
@@ -104,6 +123,67 @@ export async function ensureVaultDirectory(
   }
 }
 
+function extractAccessPolicyList(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) return raw as Array<Record<string, unknown>>;
+  if (!raw || typeof raw !== "object") return [];
+  const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj.items)) return obj.items as Array<Record<string, unknown>>;
+  if (Array.isArray(obj.policies)) return obj.policies as Array<Record<string, unknown>>;
+  if (Array.isArray(obj.data)) return obj.data as Array<Record<string, unknown>>;
+  const data = obj.data as Record<string, unknown> | undefined;
+  if (data && Array.isArray(data.items)) return data.items as Array<Record<string, unknown>>;
+  if (data && Array.isArray(data.policies)) return data.policies as Array<Record<string, unknown>>;
+  return [];
+}
+
+async function revokeDirectoryPolicies(
+  ctx: FnContext,
+  dirId: string,
+  shouldRevokePrincipal: (principalId: string) => boolean
+): Promise<void> {
+  const objApi = ctx.blocks.data.objects as unknown as {
+    accessPolicies?: (resourceId: string) => Promise<unknown>;
+    revokeAccess?: (req: { policyItemId: string; resourceId: string }) => Promise<unknown>;
+  };
+  if (typeof objApi.accessPolicies !== "function" || typeof objApi.revokeAccess !== "function") {
+    return;
+  }
+  try {
+    const rawPolicies = await objApi.accessPolicies(dirId);
+    for (const policy of extractAccessPolicyList(rawPolicies)) {
+      const principalType = String(policy.principalType || "");
+      const principalId = String(policy.principalId || "").trim();
+      const policyItemId = String(policy.policyItemId || policy.itemId || policy.id || "").trim();
+      if (principalType === "User" && policyItemId && shouldRevokePrincipal(principalId)) {
+        try {
+          await objApi.revokeAccess({ policyItemId, resourceId: dirId });
+        } catch {
+          // Best-effort per-policy revocation.
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if directory policy listing is unsupported for the caller role.
+  }
+}
+
+export async function revokeTeamDirectoryMemberAccess(
+  ctx: FnContext,
+  teamId: string,
+  targetUserIds?: string[]
+): Promise<void> {
+  if (!teamId.trim()) return;
+  const dirId = await ensureVaultDirectory(ctx, teamDirectoryName(teamId));
+  if (!dirId) return;
+  if (!targetUserIds) {
+    await revokeDirectoryPolicies(ctx, dirId, () => true);
+    return;
+  }
+  const targetSet = new Set(targetUserIds.map((id) => id.trim()).filter(Boolean));
+  if (targetSet.size === 0) return;
+  await revokeDirectoryPolicies(ctx, dirId, (pid) => targetSet.has(pid));
+}
+
 export async function syncTeamDirectoryAccess(
   ctx: FnContext,
   teamId: string,
@@ -113,9 +193,9 @@ export async function syncTeamDirectoryAccess(
   if (!teamId.trim()) return;
   const dirId = await ensureVaultDirectory(ctx, teamDirectoryName(teamId));
   if (!dirId) return;
+  const activeSet = new Set(memberUserIds.map((id) => id.trim()).filter(Boolean));
   const ownerSet = new Set(ownerUserIds);
-  for (const uid of memberUserIds) {
-    if (!uid) continue;
+  for (const uid of activeSet) {
     try {
       await ctx.blocks.data.objects.grantAccess({
         resourceId: dirId,
@@ -129,6 +209,7 @@ export async function syncTeamDirectoryAccess(
       // Best-effort ACL sync; caller may lack object-sharing ACL or policy already exists.
     }
   }
+  await revokeDirectoryPolicies(ctx, dirId, (pid) => Boolean(pid) && !activeSet.has(pid));
 }
 
 export interface UploadedVaultObject {
@@ -235,7 +316,7 @@ function extractDownloadUrl(raw: unknown): string {
     (obj.data as Record<string, unknown> | undefined)?.downloadUrl,
   ];
   for (const c of candidates) {
-    if (typeof c === "string" && /^https?:\/\//i.test(c)) return c;
+    if (typeof c === "string" && /^https:\/\//i.test(c)) return c;
   }
   return "";
 }

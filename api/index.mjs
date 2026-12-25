@@ -143,22 +143,29 @@ async function readJsonBody(req) {
 }
 
 function getClientIp(req) {
+  const vercelIp = req.headers["x-vercel-forwarded-for"] || req.headers["x-real-ip"];
+  if (typeof vercelIp === "string" && vercelIp.trim()) {
+    return vercelIp.split(",").pop().trim().slice(0, 64);
+  }
   const xff = req.headers["x-forwarded-for"];
   if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
+    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1].slice(0, 64);
   }
-  return req.headers["x-real-ip"] || req.socket?.remoteAddress || "unknown";
+  return String(req.socket?.remoteAddress || "unknown").slice(0, 64);
 }
 
 function checkSameOrigin(req) {
   const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
   if (fetchSite === "cross-site") return false;
-  const origin = req.headers.origin;
-  if (!origin) return true;
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  const origin = req.headers.origin;
+  const referer = req.headers.referer;
+  if (!origin && !referer) return true;
   if (!host) return false;
   try {
-    return new URL(origin).host.toLowerCase() === host.toLowerCase();
+    const sourceUrl = origin || referer;
+    return new URL(sourceUrl).host.toLowerCase() === host.toLowerCase();
   } catch {
     return false;
   }

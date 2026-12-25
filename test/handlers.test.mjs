@@ -64,19 +64,92 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
     assert.equal(listAlice.items.length, 1);
     assert.equal(listBob.items.length, 0);
 
-    // Export fails without MFA
+    // Export fails without MFA first (does not consume any code), then requires 6-digit email verification code
     await assert.rejects(
       () => handlers["vault-keys"]({ action: "export", keyPairId: gen.item.id }, state.makeContext(alice)),
       (e) => e.code === "MFA_STEP_UP_REQUIRED"
     );
 
+    const exportTokMissingCode = await mintStepUp(state, alice, "key_export", gen.item.id);
+    await assert.rejects(
+      () => handlers["vault-keys"]({ action: "export", keyPairId: gen.item.id, stepUpToken: exportTokMissingCode }, state.makeContext(alice)),
+      (e) => e.code === "VAULT_KEY_CODE_REQUIRED"
+    );
+
+    const dlCodeReq = await handlers["vault-keys"](
+      { action: "request-code", keyPairId: gen.item.id, operation: "download_zip" },
+      state.makeContext(alice)
+    );
+    assert.equal(dlCodeReq.emailSent, true);
+    assert.equal(state.sentMails.at(-1).purpose, "VaultKeyPairVerificationCode");
+    const dlCode = state.sentMails.at(-1).bodyDataContext.VerificationCode;
+
     const exportToken = await mintStepUp(state, alice, "key_export", gen.item.id);
     const exported = await handlers["vault-keys"](
-      { action: "export", keyPairId: gen.item.id, stepUpToken: exportToken, passphrase: "key-passphrase-2026" },
+      {
+        action: "export",
+        keyPairId: gen.item.id,
+        codeId: dlCodeReq.codeId,
+        verificationCode: dlCode,
+        stepUpToken: exportToken,
+        passphrase: "key-passphrase-2026",
+      },
       state.makeContext(alice)
     );
     assert.equal(exported.contentType, "application/zip");
     assert.ok(Buffer.from(exported.zipBase64, "base64").subarray(0, 2).toString() === "PK");
+
+    // Replaying the same verification code fails closed
+    const exportTokenReplay = await mintStepUp(state, alice, "key_export", gen.item.id);
+    await assert.rejects(
+      () => handlers["vault-keys"](
+        {
+          action: "export",
+          keyPairId: gen.item.id,
+          codeId: dlCodeReq.codeId,
+          verificationCode: dlCode,
+          stepUpToken: exportTokenReplay,
+          passphrase: "key-passphrase-2026",
+        },
+        state.makeContext(alice)
+      ),
+      (e) => e.code === "VAULT_KEY_CODE_INVALID"
+    );
+
+    // Send keypair ZIP to specific email (verification code + MFA step-up + VaultKeyPairEmailShare claim)
+    const sendCodeReq = await handlers["vault-keys"](
+      { action: "request-code", keyPairId: gen.item.id, operation: "send_zip_email", recipientEmail: "bob@example.com" },
+      state.makeContext(alice)
+    );
+    assert.equal(sendCodeReq.emailSent, true);
+    const sendCode = state.sentMails.at(-1).bodyDataContext.VerificationCode;
+
+    const sendMfaTok = await mintStepUp(state, alice, "key_export", gen.item.id);
+    const sentShare = await handlers["vault-keys"](
+      {
+        action: "send-email",
+        keyPairId: gen.item.id,
+        recipientEmail: "bob@example.com",
+        codeId: sendCodeReq.codeId,
+        verificationCode: sendCode,
+        stepUpToken: sendMfaTok,
+        passphrase: "key-passphrase-2026",
+      },
+      state.makeContext(alice)
+    );
+    assert.equal(sentShare.emailSent, true);
+    assert.equal(state.sentMails.at(-1).purpose, "VaultKeyPairEmailShare");
+    assert.equal(sentShare.share.resourceType, "keypair");
+
+    const kpInspect = await handlers["vault-share"]({ action: "inspect", magicToken: sentShare.magicLink }, state.makeContext(bob));
+    assert.equal(kpInspect.share.resourceType, "keypair");
+    const kpClaimTok = await mintStepUp(state, bob, "share_claim", sentShare.share.shareId);
+    const kpClaim = await handlers["vault-share"](
+      { action: "claim", magicToken: sentShare.magicLink, stepUpToken: kpClaimTok },
+      state.makeContext(bob)
+    );
+    assert.equal(kpClaim.mode, "keypair");
+    assert.ok(Buffer.from(kpClaim.zipBase64, "base64").subarray(0, 2).toString() === "PK");
 
     const revoked = await handlers["vault-keys"]({ action: "revoke", keyPairId: gen.item.id }, state.makeContext(alice));
     assert.equal(revoked.status, "revoked");
@@ -211,13 +284,15 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
         expiresInHours: 24,
         maxUses: 1,
         sendEmail: true,
+        customNote: "Out-of-band key fingerprint verified.",
         stepUpToken: shareCreateTok,
       },
       state.makeContext(alice)
     );
     assert.equal(created.emailSent, true);
     assert.equal(state.sentMails.length, 1);
-    assert.equal(state.sentMails[0].purpose, "VaultMagicShareLink");
+    assert.equal(state.sentMails[0].purpose, "VaultCustomLinkShare");
+    assert.equal(state.sentMails[0].bodyDataContext.SenderNote, "Out-of-band key fingerprint verified.");
     assert.deepEqual(state.sentMails[0].to, ["bob@example.com"]);
     assert.match(created.magicLink, /^https:\/\/dxtabn-exboa\.slsblx\.com\/share#/);
 
@@ -423,6 +498,65 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
     await assert.rejects(
       () => handlers["vault-teams"]({ action: "members/remove", teamId, userId: "alice-1" }, state.makeContext(alice)),
       (e) => e.code === "VAULT_LAST_OWNER"
+    );
+
+    // 6. C-02 / H-01 / H-02 / H-05 / L-03 security guards:
+    // Forged Data Gateway VaultTeamMember row cannot elevate Eve to team owner
+    state.gatewayDocs.get("VaultTeamMember").set("forged-gw-member", {
+      ItemId: "forged-gw-member",
+      teamId,
+      orgId: "default",
+      userId: "eve-3",
+      role: "owner",
+      status: "active",
+      CreatedBy: "eve-3",
+    });
+    await assert.rejects(
+      () => handlers["vault-teams"]({ action: "members/role", teamId, userId: "bob-2", role: "viewer" }, state.makeContext(eve)),
+      (e) => e.code === "VAULT_TEAM_ROLE_DENIED"
+    );
+
+    // Cross-org directory & invite blocking (H-02)
+    state.iamUsers.push({
+      itemId: "outsider-9",
+      email: "outsider@acme.test",
+      displayName: "Outsider",
+      active: true,
+      roles: { "org-acme": ["vault-member"] },
+    });
+    const dirDefault = await handlers["vault-teams"]({ action: "directory" }, state.makeContext(alice));
+    assert.equal(dirDefault.users.some((u) => u.userId === "outsider-9"), false);
+    await assert.rejects(
+      () => handlers["vault-teams"]({ action: "members/add", teamId, email: "outsider@acme.test", role: "viewer" }, state.makeContext(alice)),
+      (e) => e.code === "VAULT_ORG_MISMATCH"
+    );
+
+    // Team share auto-revoked and directory ACL revoked when Bob is removed (H-01, H-05)
+    const bobShareTok = await mintStepUp(state, bob, "share_create", teamEntry.entry.id);
+    const bobTeamShare = await handlers["vault-share"](
+      { action: "create", resourceType: "entry", resourceId: teamEntry.entry.id, recipientEmail: "eve@example.com", sendEmail: false, stepUpToken: bobShareTok },
+      state.makeContext(bob)
+    );
+    const dirId = [...state.storageDirs.keys()].find((id) => state.storageDirs.get(id)?.name?.includes(teamId));
+    assert.equal(state.dirGrants.get(dirId)?.has("bob-2"), true);
+
+    // Historical audit log scoping (L-03): pre-join team events are hidden from non-owner viewer Eve
+    const teamMemberRows = state.dbDocs.get("mr_vault_team_members") || [];
+    const eveMembership = teamMemberRows.find((m) => m.teamId === teamId && m.userId === "eve-3");
+    eveMembership.joinedAt = "2099-01-01T00:00:00.000Z";
+    const eveAudit = await handlers["vault-audit"]({ teamId }, state.makeContext(eve));
+    assert.equal(eveAudit.items.some((ev) => ev.actorUserId === "bob-2"), false);
+    const aliceAudit = await handlers["vault-audit"]({ teamId }, state.makeContext(alice));
+    assert.equal(aliceAudit.items.some((ev) => ev.actorUserId === "bob-2"), true);
+
+    await handlers["vault-teams"]({ action: "members/remove", teamId, userId: "bob-2" }, state.makeContext(alice));
+    assert.equal(state.dirGrants.get(dirId)?.has("bob-2"), false);
+    const revInspect = await handlers["vault-share"]({ action: "inspect", magicToken: bobTeamShare.magicLink }, state.makeContext(eve));
+    assert.equal(revInspect.share.status, "revoked");
+    const eveClaimTok = await mintStepUp(state, eve, "share_claim", bobTeamShare.share.shareId);
+    await assert.rejects(
+      () => handlers["vault-share"]({ action: "claim", magicToken: bobTeamShare.magicLink, stepUpToken: eveClaimTok }, state.makeContext(eve)),
+      (e) => e.code === "VAULT_SHARE_REVOKED"
     );
   });
 });

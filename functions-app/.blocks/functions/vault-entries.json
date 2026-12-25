@@ -8,6 +8,7 @@
     { "method": "POST", "path": "/vault/entries/get" },
     { "method": "POST", "path": "/vault/entries/delete" }
   ],
+  "rateLimitPerMinute": 30,
   "bodyLimitBytes": 2097152,
   "tags": ["vault", "entries", "mfa"]
 }

@@ -1,7 +1,10 @@
 // Organization-scoping and Team Vault membership/role enforcement helpers.
 import { asInputObject, assertOwner, type AuthenticatedUser } from "./auth.js";
-import { extractCreatedId, extractItemId, extractItems, extractSingleItem } from "./storage.js";
+import { extractCreatedId, extractItemId, extractSingleItem, listAllCollectionItems } from "./storage.js";
 import { validateLabel, validateResourceId } from "./validation.js";
+
+export const TEAMS_DB_COLLECTION = "mr_vault_teams";
+export const TEAM_MEMBERS_DB_COLLECTION = "mr_vault_team_members";
 
 export const TEAM_ROLES = ["owner", "editor", "viewer"] as const;
 export type TeamRole = (typeof TEAM_ROLES)[number];
@@ -156,41 +159,112 @@ export function mapTeamMemberRecord(rec: Record<string, unknown>): VaultTeamMemb
   };
 }
 
+export async function upsertTeamMirror(
+  ctx: FnContext,
+  team: {
+    id: string;
+    name: string;
+    slug: string;
+    description: string;
+    orgId: string;
+    visibility: "private" | "org";
+    status: string;
+    ownerUserId: string;
+    memberUserIds: string[];
+    createdAt: string;
+  }
+): Promise<void> {
+  await ctx.db.collection(TEAMS_DB_COLLECTION).updateOne(
+    { teamId: ctx.db.safe(team.id) },
+    {
+      $set: {
+        teamId: team.id,
+        name: team.name,
+        slug: team.slug,
+        description: team.description,
+        orgId: normalizeOrgId(team.orgId),
+        visibility: team.visibility,
+        status: team.status,
+        ownerUserId: team.ownerUserId,
+        memberUserIds: parseMemberIds(team.memberUserIds),
+        createdAt: team.createdAt,
+      },
+    },
+    { upsert: true }
+  );
+}
+
+export async function upsertTeamMemberMirror(
+  ctx: FnContext,
+  member: {
+    gwMemberId: string;
+    teamId: string;
+    teamName: string;
+    orgId: string;
+    userId: string;
+    email: string;
+    displayName: string;
+    role: TeamRole;
+    status: "active" | "removed";
+    addedByUserId: string;
+    joinedAt: string;
+  }
+): Promise<void> {
+  await ctx.db.collection(TEAM_MEMBERS_DB_COLLECTION).updateOne(
+    { teamId: ctx.db.safe(member.teamId), userId: ctx.db.safe(member.userId) },
+    { $set: { ...member, orgId: normalizeOrgId(member.orgId) } },
+    { upsert: true }
+  );
+}
+
+function mapMirrorTeamDoc(doc: Record<string, unknown>, myRole: TeamRole): VaultTeamSummary {
+  const memberUserIds = parseMemberIds(doc.memberUserIds);
+  return {
+    id: String(doc.teamId || ""),
+    name: String(doc.name || ""),
+    slug: String(doc.slug || ""),
+    description: String(doc.description || ""),
+    orgId: normalizeOrgId(doc.orgId),
+    visibility: doc.visibility === "org" ? "org" : "private",
+    status: String(doc.status || "active"),
+    ownerUserId: String(doc.ownerUserId || ""),
+    memberUserIds,
+    memberCount: memberUserIds.length,
+    myRole,
+    createdAt: String(doc.createdAt || ""),
+  };
+}
+
+export async function getUserTeamJoinedAtMap(
+  ctx: FnContext,
+  user: AuthenticatedUser
+): Promise<Map<string, string>> {
+  const callerOrg = normalizeOrgId(user.organizationId);
+  const memberDocs = await ctx.db
+    .collection(TEAM_MEMBERS_DB_COLLECTION)
+    .find({ userId: ctx.db.safe(user.userId), orgId: ctx.db.safe(callerOrg), status: "active" });
+  const joinedMap = new Map<string, string>();
+  for (const m of memberDocs) {
+    const tid = String(m.teamId || "").trim();
+    if (tid) joinedMap.set(tid, String(m.joinedAt || ""));
+  }
+  return joinedMap;
+}
+
 export async function listUserActiveTeamMap(
   ctx: FnContext,
   user: AuthenticatedUser
 ): Promise<Map<string, VaultTeamSummary>> {
   const callerOrg = normalizeOrgId(user.organizationId);
-  const [teamsRes, membersRes] = await Promise.all([
-    ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").list({
-      pageNo: 1,
-      pageSize: 100,
-      fields: [
-        "name",
-        "slug",
-        "description",
-        "orgId",
-        "OrganizationId",
-        "visibility",
-        "status",
-        "ownerUserId",
-        "memberUserIds",
-        "createdAt",
-        "CreatedBy",
-      ],
-    }),
-    ctx.blocks.data.collection<Record<string, unknown>>("VaultTeamMember").list({
-      pageNo: 1,
-      pageSize: 100,
-      fields: ["teamId", "orgId", "OrganizationId", "userId", "role", "status"],
-    }),
+  const [mirrorTeams, mirrorMembers] = await Promise.all([
+    ctx.db.collection(TEAMS_DB_COLLECTION).find({ orgId: ctx.db.safe(callerOrg), status: "active" }),
+    ctx.db
+      .collection(TEAM_MEMBERS_DB_COLLECTION)
+      .find({ userId: ctx.db.safe(user.userId), orgId: ctx.db.safe(callerOrg), status: "active" }),
   ]);
 
   const roleByTeamId = new Map<string, TeamRole>();
-  for (const m of extractItems(membersRes, "VaultTeamMember")) {
-    if (String(m.userId || "") !== user.userId) continue;
-    if (String(m.status || "active") !== "active") continue;
-    if (normalizeOrgId(m.orgId ?? m.OrganizationId) !== callerOrg) continue;
+  for (const m of mirrorMembers) {
     const tid = String(m.teamId || "").trim();
     if (tid) {
       roleByTeamId.set(tid, normalizeTeamRole(m.role, "viewer"));
@@ -198,15 +272,37 @@ export async function listUserActiveTeamMap(
   }
 
   const out = new Map<string, VaultTeamSummary>();
-  for (const t of extractItems(teamsRes, "VaultTeam")) {
-    if (String(t.status || "active") !== "active") continue;
-    if (normalizeOrgId(t.orgId ?? t.OrganizationId) !== callerOrg) continue;
-    const id = extractItemId(t);
+  for (const t of mirrorTeams) {
+    const id = String(t.teamId || "").trim();
     if (!id) continue;
-    const ownerUserId = String(t.ownerUserId || t.CreatedBy || "");
-    const memberRole = roleByTeamId.get(id) ?? (ownerUserId === user.userId ? "owner" : undefined);
+    const memberRole = roleByTeamId.get(id);
     if (!memberRole) continue;
-    out.set(id, mapTeamRecord(t, memberRole));
+    out.set(id, mapMirrorTeamDoc(t, memberRole));
+  }
+
+  // Legacy owner-only fallback ONLY for pre-existing teams not yet mirrored in ctx.db (never trusts VaultTeamMember from Data Gateway).
+  if (out.size === 0) {
+    const gwTeams = await listAllCollectionItems(ctx, "VaultTeam", [
+      "name",
+      "slug",
+      "description",
+      "orgId",
+      "OrganizationId",
+      "visibility",
+      "status",
+      "ownerUserId",
+      "memberUserIds",
+      "createdAt",
+      "CreatedBy",
+    ]);
+    for (const t of gwTeams) {
+      if (String(t.status || "active") !== "active") continue;
+      if (normalizeOrgId(t.orgId ?? t.OrganizationId) !== callerOrg) continue;
+      const id = extractItemId(t);
+      if (!id || out.has(id)) continue;
+      if (String(t.CreatedBy || "") !== user.userId || String(t.ownerUserId || "") !== user.userId) continue;
+      out.set(id, mapTeamRecord(t, "owner"));
+    }
   }
   return out;
 }
@@ -224,51 +320,58 @@ export async function requireTeamMembership(
     ctx.throwError(400, "VAULT_ID_INVALID", err instanceof Error ? err.message : "Invalid team ID.");
   }
 
-  const teamRec = extractSingleItem(
-    await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").get(teamId, {
-      fields: [
-        "name",
-        "slug",
-        "description",
-        "orgId",
-        "OrganizationId",
-        "visibility",
-        "status",
-        "ownerUserId",
-        "memberUserIds",
-        "createdAt",
-        "CreatedBy",
-      ],
-    }),
-    "VaultTeam"
-  );
-  if (!teamRec || String(teamRec.status || "active") !== "active") {
-    ctx.throwError(404, "VAULT_TEAM_NOT_FOUND", "Team not found.");
-  }
-  assertSameOrganization(ctx, teamRec.orgId ?? teamRec.OrganizationId, user.organizationId, "Team");
+  const safeTeamId = ctx.db.safe(teamId);
+  const callerOrg = normalizeOrgId(user.organizationId);
+  const [mirrorTeam, mirrorMember] = await Promise.all([
+    ctx.db.collection(TEAMS_DB_COLLECTION).findOne({ teamId: safeTeamId }),
+    ctx.db
+      .collection(TEAM_MEMBERS_DB_COLLECTION)
+      .findOne({ teamId: safeTeamId, userId: ctx.db.safe(user.userId), status: "active" }),
+  ]);
 
-  const ownerUserId = String(teamRec.ownerUserId || teamRec.CreatedBy || "");
-  let resolvedRole: TeamRole | null = ownerUserId === user.userId ? "owner" : null;
+  let teamSummary: VaultTeamSummary | null = null;
+  let resolvedRole: TeamRole | null = null;
 
-  if (!resolvedRole) {
-    const membersRes = await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeamMember").list({
-      pageNo: 1,
-      pageSize: 100,
-      fields: ["teamId", "orgId", "OrganizationId", "userId", "role", "status"],
-    });
-    const match = extractItems(membersRes, "VaultTeamMember").find(
-      (m) =>
-        String(m.teamId || "") === teamId &&
-        String(m.userId || "") === user.userId &&
-        String(m.status || "active") === "active" &&
-        normalizeOrgId(m.orgId ?? m.OrganizationId) === normalizeOrgId(user.organizationId)
+  if (mirrorTeam) {
+    if (String(mirrorTeam.status || "active") !== "active") {
+      ctx.throwError(404, "VAULT_TEAM_NOT_FOUND", "Team not found.");
+    }
+    assertSameOrganization(ctx, mirrorTeam.orgId, callerOrg, "Team");
+    if (mirrorMember && normalizeOrgId(mirrorMember.orgId) === callerOrg) {
+      resolvedRole = normalizeTeamRole(mirrorMember.role, "viewer");
+      teamSummary = mapMirrorTeamDoc(mirrorTeam, resolvedRole);
+    }
+  } else {
+    // Unmirrored legacy fallback strictly verifies creator ownership; never accepts forged VaultTeamMember rows.
+    const teamRec = extractSingleItem(
+      await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").get(teamId, {
+        fields: [
+          "name",
+          "slug",
+          "description",
+          "orgId",
+          "OrganizationId",
+          "visibility",
+          "status",
+          "ownerUserId",
+          "memberUserIds",
+          "createdAt",
+          "CreatedBy",
+        ],
+      }),
+      "VaultTeam"
     );
-    if (match) {
-      resolvedRole = normalizeTeamRole(match.role, "viewer");
+    if (!teamRec || String(teamRec.status || "active") !== "active") {
+      ctx.throwError(404, "VAULT_TEAM_NOT_FOUND", "Team not found.");
+    }
+    assertSameOrganization(ctx, teamRec.orgId ?? teamRec.OrganizationId, callerOrg, "Team");
+    if (String(teamRec.CreatedBy || "") === user.userId && String(teamRec.ownerUserId || "") === user.userId) {
+      resolvedRole = "owner";
+      teamSummary = mapTeamRecord(teamRec, "owner");
     }
   }
 
-  if (!resolvedRole) {
+  if (!resolvedRole || !teamSummary) {
     ctx.throwError(404, "VAULT_TEAM_NOT_FOUND", "Team not found or you are not an active member.");
   }
   if (!hasMinTeamRole(resolvedRole, minRole)) {
@@ -279,7 +382,7 @@ export async function requireTeamMembership(
       "Ask a team owner to upgrade your team role if you need write or admin access."
     );
   }
-  return mapTeamRecord(teamRec, resolvedRole);
+  return teamSummary;
 }
 
 export async function authorizeVaultResource(
@@ -363,24 +466,33 @@ export async function createTeamWithOwner(
     .create(memberPayload);
   const memberId = extractCreatedId(memberCreateRes);
 
+  const teamSummary: VaultTeamSummary = {
+    id: teamId,
+    name,
+    slug,
+    description,
+    orgId,
+    visibility,
+    status: "active",
+    ownerUserId: user.userId,
+    memberUserIds: [user.userId],
+    memberCount: 1,
+    myRole: "owner",
+    createdAt: nowIso,
+  };
+  await upsertTeamMirror(ctx, teamSummary);
+  await upsertTeamMemberMirror(ctx, {
+    gwMemberId: memberId,
+    ...memberPayload,
+    role: "owner",
+    status: "active",
+  });
+
   const rawBody = asInputObject(input);
   void rawBody;
 
   return {
-    team: {
-      id: teamId,
-      name,
-      slug,
-      description,
-      orgId,
-      visibility,
-      status: "active",
-      ownerUserId: user.userId,
-      memberUserIds: [user.userId],
-      memberCount: 1,
-      myRole: "owner",
-      createdAt: nowIso,
-    },
+    team: teamSummary,
     ownerMember: {
       id: memberId,
       ...memberPayload,

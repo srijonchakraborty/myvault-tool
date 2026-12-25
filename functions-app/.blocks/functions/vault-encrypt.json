@@ -3,6 +3,7 @@
   "visibility": "signed-in",
   "triggers": ["http"],
   "routes": [{ "method": "POST", "path": "/vault/encrypt" }],
+  "rateLimitPerMinute": 20,
   "bodyLimitBytes": 10485760,
   "tags": ["vault", "crypto", "storage"]
 }

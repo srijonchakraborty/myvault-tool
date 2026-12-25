@@ -3,5 +3,7 @@
   "visibility": "signed-in",
   "triggers": ["http"],
   "routes": [{ "method": "POST", "path": "/vault/salt/generate" }],
+  "rateLimitPerMinute": 30,
+  "bodyLimitBytes": 65536,
   "tags": ["vault", "crypto"]
 }

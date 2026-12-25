@@ -1,13 +1,14 @@
 import { writeAuditEvent } from "@lib/audit";
 import {
   type AuthenticatedUser,
-  SECRET_MASTER_KEK,
   SECRET_MFA_GRANT,
   asInputObject,
+  getMasterKekForVersion,
   getRequiredSecretBytes,
   requireUser,
   resolveAction,
   resolveCallerEmail,
+  sendTemplateMail,
 } from "@lib/auth";
 import {
   fromBase64,
@@ -23,11 +24,14 @@ import {
   SHARE_CHUNKS_COLLECTION,
   SHARE_CREATE_RATE_LIMIT,
   SHARE_LINKS_COLLECTION,
+  SHARE_TEMPLATE_CUSTOM,
   type SealedShareChunk,
   buildMagicShareUrl,
   computeShareStatus,
   extractMagicTokenInput,
+  openKeypairShareChunks,
   openShareChunks,
+  sanitizeShareTemplatePurpose,
   sealSharePayload,
   signMagicShareToken,
   validateRecipientEmail,
@@ -40,11 +44,10 @@ import {
   extractCreatedId,
   extractSingleItem,
 } from "@lib/storage";
-import { resolveSafeAppOrigin, validateResourceId } from "@lib/validation";
-import { authorizeVaultResource, normalizeOrgId } from "@lib/teams";
+import { resolveSafeAppOrigin, validateOptionalNote, validateResourceId } from "@lib/validation";
+import { TEAMS_DB_COLLECTION, authorizeVaultResource, listUserActiveTeamMap, normalizeOrgId } from "@lib/teams";
 
 const encoder = new TextEncoder();
-const MAIL_TEMPLATE_PURPOSE = "VaultMagicShareLink";
 const MAIL_TEMPLATE_LANGUAGE = "en-US";
 
 async function loadOwnerResourceForShare(
@@ -126,10 +129,14 @@ async function trySendShareEmail(
   user: AuthenticatedUser,
   params: {
     shareId: string;
+    templatePurpose: string;
     recipientEmail: string;
     senderDisplayName: string;
     resourceLabel: string;
     resourceType: "entry" | "file";
+    workspaceScope: string;
+    keyFingerprint: string;
+    customNote: string;
     magicLink: string;
     expiresAtIso: string;
     maxUses: number;
@@ -137,9 +144,9 @@ async function trySendShareEmail(
 ): Promise<{ emailSent: boolean; emailWarning: string }> {
   const resourceKindLabel = params.resourceType === "file" ? "Encrypted File" : "Encrypted Text";
   try {
-    await ctx.blocks.mail.send({
+    await sendTemplateMail(ctx, {
       to: [params.recipientEmail],
-      purpose: MAIL_TEMPLATE_PURPOSE,
+      purpose: params.templatePurpose,
       language: MAIL_TEMPLATE_LANGUAGE,
       subjectDataContext: {
         SenderName: params.senderDisplayName,
@@ -152,6 +159,9 @@ async function trySendShareEmail(
         RecipientEmail: params.recipientEmail,
         ResourceLabel: params.resourceLabel,
         ResourceType: resourceKindLabel,
+        WorkspaceScope: params.workspaceScope,
+        KeyFingerprint: params.keyFingerprint || "External / Custom",
+        SenderNote: params.customNote || "No additional note provided.",
         MagicLink: params.magicLink,
         ExpiresAt: params.expiresAtIso,
         MaxUses: String(params.maxUses),
@@ -183,11 +193,15 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
   let recipientEmail = "";
   let ttlHours = 24;
   let maxUses = 1;
+  let templatePurpose = SHARE_TEMPLATE_CUSTOM;
+  let customNote = "";
   try {
     resourceId = validateResourceId(input.resourceId, "resource ID");
     recipientEmail = validateRecipientEmail(input.recipientEmail);
     ttlHours = validateShareTtlHours(input.expiresInHours);
     maxUses = validateShareMaxUses(input.maxUses);
+    templatePurpose = sanitizeShareTemplatePurpose(input.templatePurpose);
+    customNote = validateOptionalNote(input.customNote);
   } catch (err) {
     ctx.throwError(400, "VAULT_SHARE_INPUT_INVALID", err instanceof Error ? err.message : "Invalid share parameters.");
   }
@@ -236,7 +250,7 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
     const nowIso = new Date(now).toISOString();
     const expiresAtIso = new Date(expiresAt).toISOString();
 
-    kekBytes = await getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
+    kekBytes = await getMasterKekForVersion(ctx, "v1");
     grantSecretBytes = await getRequiredSecretBytes(ctx, SECRET_MFA_GRANT, 32);
 
     const sealed = await sealSharePayload(payloadBytes, {
@@ -265,14 +279,19 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
     const magicLink = buildMagicShareUrl(resolveSafeAppOrigin(ctx.request.headers["origin"]), magicToken);
     const senderDisplayName = user.displayName || user.email || "Vault user";
 
+    const workspaceScope = loaded.teamId ? `Team (${loaded.teamId.slice(0, 8)})` : "Personal Vault";
     const mailOutcome =
       input.sendEmail !== false
         ? await trySendShareEmail(ctx, user, {
             shareId,
+            templatePurpose,
             recipientEmail,
             senderDisplayName,
             resourceLabel: loaded.resourceLabel,
             resourceType,
+            workspaceScope,
+            keyFingerprint: loaded.keyFingerprint,
+            customNote,
             magicLink,
             expiresAtIso,
             maxUses,
@@ -314,6 +333,7 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
       resourceType,
       resourceId,
       resourceLabel: loaded.resourceLabel,
+      templatePurpose,
       fileName: loaded.fileName,
       mimeType: loaded.mimeType,
       sizeBytes: loaded.sizeBytes,
@@ -353,6 +373,7 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
         resourceLabel: loaded.resourceLabel,
         recipientEmail,
         keyFingerprint: loaded.keyFingerprint,
+        templatePurpose,
         maxUses,
         usesCount: 0,
         status: "active",
@@ -372,37 +393,66 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
 }
 
 async function handleListShares(ctx: FnContext, user: AuthenticatedUser) {
-  const docs = await ctx.db.collection(SHARE_LINKS_COLLECTION).find(
-    { ownerUserId: user.userId },
-    {
-      sort: { createdAt: -1 },
-      limit: 50,
-      projection: {
-        shareId: 1,
-        resourceType: 1,
-        resourceId: 1,
-        resourceLabel: 1,
-        recipientEmail: 1,
-        keyFingerprint: 1,
-        maxUses: 1,
-        usesCount: 1,
-        emailSent: 1,
-        createdAt: 1,
-        expiresAt: 1,
-        lastClaimedAt: 1,
-        revokedAt: 1,
-      },
-    }
-  );
-
   const now = Date.now();
+  try {
+    await ctx.db.collection(SHARE_CHUNKS_COLLECTION).deleteMany({ createdAt: { $lt: now - 8 * 86_400_000 } });
+  } catch {
+    // Non-fatal chunk retention cleanup.
+  }
+
+  const [ownedDocs, teamMap] = await Promise.all([
+    ctx.db.collection(SHARE_LINKS_COLLECTION).find(
+      { ownerUserId: user.userId },
+      {
+        sort: { createdAt: -1 },
+        limit: 50,
+        projection: {
+          shareId: 1,
+          resourceType: 1,
+          resourceId: 1,
+          resourceLabel: 1,
+          templatePurpose: 1,
+          recipientEmail: 1,
+          keyFingerprint: 1,
+          teamId: 1,
+          maxUses: 1,
+          usesCount: 1,
+          emailSent: 1,
+          createdAt: 1,
+          expiresAt: 1,
+          lastClaimedAt: 1,
+          revokedAt: 1,
+        },
+      }
+    ),
+    listUserActiveTeamMap(ctx, user),
+  ]);
+
+  const byShareId = new Map<string, Record<string, unknown>>();
+  for (const doc of ownedDocs) {
+    byShareId.set(String(doc.shareId || ""), doc);
+  }
+  const ownerTeamIds = [...teamMap.values()].filter((t) => t.myRole === "owner").map((t) => t.id);
+  for (const tid of ownerTeamIds) {
+    const teamDocs = await ctx.db.collection(SHARE_LINKS_COLLECTION).find(
+      { teamId: ctx.db.safe(tid) },
+      { sort: { createdAt: -1 }, limit: 50 }
+    );
+    for (const doc of teamDocs) {
+      byShareId.set(String(doc.shareId || ""), doc);
+    }
+  }
+
+  const docs = [...byShareId.values()].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 50);
   const items = docs.map((doc) => ({
     shareId: String(doc.shareId || ""),
     resourceType: String(doc.resourceType || "entry"),
     resourceId: String(doc.resourceId || ""),
     resourceLabel: String(doc.resourceLabel || ""),
+    templatePurpose: String(doc.templatePurpose || SHARE_TEMPLATE_CUSTOM),
     recipientEmail: String(doc.recipientEmail || ""),
     keyFingerprint: String(doc.keyFingerprint || ""),
+    teamId: String(doc.teamId || ""),
     maxUses: Number(doc.maxUses || 1),
     usesCount: Number(doc.usesCount || 0),
     emailSent: Boolean(doc.emailSent),
@@ -435,15 +485,24 @@ async function handleRevokeShare(ctx: FnContext, user: AuthenticatedUser, input:
   const safeShareId = ctx.db.safe(shareId);
   const linksCol = ctx.db.collection(SHARE_LINKS_COLLECTION);
   const rec = await linksCol.findOne(
-    { shareId: safeShareId, ownerUserId: user.userId },
-    { projection: { shareId: 1, gatewayItemId: 1, revokedAt: 1 } }
+    { shareId: safeShareId },
+    { projection: { shareId: 1, ownerUserId: 1, teamId: 1, gatewayItemId: 1, revokedAt: 1 } }
   );
   if (!rec) {
     ctx.throwError(404, "VAULT_NOT_FOUND", "Share link not found.");
   }
+  const ownerId = String(rec.ownerUserId || "");
+  const tid = String(rec.teamId || "");
+  if (ownerId !== user.userId) {
+    const teamMap = tid ? await listUserActiveTeamMap(ctx, user) : new Map();
+    const team = tid ? teamMap.get(tid) : undefined;
+    if (!team || team.myRole !== "owner") {
+      ctx.throwError(404, "VAULT_NOT_FOUND", "Share link not found.");
+    }
+  }
 
   const now = Date.now();
-  await linksCol.updateOne({ shareId: safeShareId, ownerUserId: user.userId }, { $set: { revokedAt: now } });
+  await linksCol.updateOne({ shareId: safeShareId }, { $set: { revokedAt: now } });
   await ctx.db.collection(SHARE_CHUNKS_COLLECTION).deleteMany({ shareId: safeShareId });
 
   if (typeof rec.gatewayItemId === "string" && rec.gatewayItemId) {
@@ -538,6 +597,14 @@ async function verifyShareAccessAndLoadDoc(
     ctx.throwError(404, "VAULT_NOT_FOUND", "Share link not found or revoked.");
   }
 
+  const shareTid = String(shareDoc.teamId || "").trim();
+  if (shareTid) {
+    const teamDoc = await ctx.db.collection(TEAMS_DB_COLLECTION).findOne({ teamId: ctx.db.safe(shareTid) });
+    if (teamDoc && String(teamDoc.status || "active") !== "active") {
+      ctx.throwError(403, "VAULT_SHARE_REVOKED", "The workspace team for this magic link was archived.");
+    }
+  }
+
   const status = computeShareStatus(
     {
       revokedAt: shareDoc.revokedAt ? Number(shareDoc.revokedAt) : null,
@@ -558,6 +625,10 @@ async function handleInspectOrClaimShare(
   mode: "inspect" | "claim"
 ) {
   const auditAction = mode === "inspect" ? "share_inspect" : "share_claim";
+  const shareRate = await ctx.cache.increment(`share:${mode}:${user.userId}`, 1, 60);
+  if (shareRate > 40) {
+    ctx.throwError(429, "VAULT_SHARE_RATE_LIMITED", "Too many magic-link requests. Wait a minute.");
+  }
   const { tokenPayload, tokenHash, safeShareId, shareDoc, status } = await verifyShareAccessAndLoadDoc(
     ctx,
     user,
@@ -630,21 +701,23 @@ async function handleInspectOrClaimShare(
   let payloadBytes: Uint8Array<ArrayBuffer> | null = null;
 
   try {
-    kekBytes = await getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
-    payloadBytes = await openShareChunks(
-      {
-        shareId: tokenPayload.sid,
-        ownerUserId: String(shareDoc.ownerUserId || ""),
-        recipientEmail: tokenPayload.rem,
-        wrappedDek: String(shareDoc.wrappedDek || ""),
-        dekIv: String(shareDoc.dekIv || ""),
-        kekId: String(shareDoc.kekId || "v1"),
-        payloadSha256: String(shareDoc.payloadSha256 || ""),
-        chunkCount,
-        masterKekBase64: toBase64(kekBytes),
-      },
-      chunks
-    );
+    const kekId = typeof shareDoc.kekId === "string" ? shareDoc.kekId : undefined;
+    kekBytes = await getMasterKekForVersion(ctx, kekId);
+    const openParams = {
+      shareId: tokenPayload.sid,
+      ownerUserId: String(shareDoc.ownerUserId || ""),
+      recipientEmail: tokenPayload.rem,
+      wrappedDek: String(shareDoc.wrappedDek || ""),
+      dekIv: String(shareDoc.dekIv || ""),
+      kekId: String(shareDoc.kekId || "v1"),
+      payloadSha256: String(shareDoc.payloadSha256 || ""),
+      chunkCount,
+      masterKekBase64: toBase64(kekBytes),
+    };
+    payloadBytes =
+      shareDoc.resourceType === "keypair"
+        ? await openKeypairShareChunks(openParams, chunks)
+        : await openShareChunks(openParams, chunks);
 
     const claimUpdate = await ctx.db.collection(SHARE_LINKS_COLLECTION).updateOne(
       {
@@ -683,6 +756,21 @@ async function handleInspectOrClaimShare(
       reason: `type=${String(shareDoc.resourceType || "entry")}`,
       actorUserId: user.userId,
     });
+
+    if (shareDoc.resourceType === "keypair") {
+      return {
+        mode: "keypair",
+        shareId: tokenPayload.sid,
+        resourceLabel: String(shareDoc.resourceLabel || ""),
+        fileName: String(shareDoc.fileName || `${String(shareDoc.resourceLabel || "vault-pqc")}-keypair.zip`),
+        mimeType: "application/zip",
+        sha256: String(shareDoc.payloadSha256 || ""),
+        keyFingerprint: String(shareDoc.keyFingerprint || ""),
+        zipBase64: toBase64(payloadBytes),
+        remainingUses,
+        expiresAt: expiresAtIso,
+      };
+    }
 
     if (shareDoc.resourceType === "file") {
       return {

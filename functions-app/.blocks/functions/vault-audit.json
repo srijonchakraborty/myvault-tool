@@ -3,5 +3,7 @@
   "visibility": "signed-in",
   "triggers": ["http"],
   "routes": [{ "method": "POST", "path": "/vault/audit/list" }],
+  "rateLimitPerMinute": 30,
+  "bodyLimitBytes": 65536,
   "tags": ["vault", "audit"]
 }

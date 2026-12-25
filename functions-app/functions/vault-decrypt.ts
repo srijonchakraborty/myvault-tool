@@ -1,8 +1,7 @@
 import { writeAuditEvent } from "@lib/audit";
 import {
-  SECRET_MASTER_KEK,
   asInputObject,
-  getRequiredSecretBytes,
+  getMasterKekForVersion,
   requireUser,
 } from "@lib/auth";
 import { fromBase64, toBase64, zeroize } from "@lib/crypto";
@@ -15,12 +14,21 @@ import {
   extractSingleItem,
 } from "@lib/storage";
 import { authorizeVaultResource, normalizeOrgId } from "@lib/teams";
-import { validateEncryptionPassword, validateResourceId } from "@lib/validation";
+import {
+  MAX_FILE_BYTES,
+  validateBase64InputSize,
+  validateEncryptionPassword,
+  validateResourceId,
+} from "@lib/validation";
 
 const decoder = new TextDecoder();
 
 export default async function (rawInput: unknown, ctx: FnContext) {
   const user = requireUser(ctx);
+  const decRate = await ctx.cache.increment(`decrypt:${user.userId}`, 1, 60);
+  if (decRate > 40) {
+    ctx.throwError(429, "VAULT_DECRYPT_RATE_LIMITED", "Too many decryption requests. Wait a minute.");
+  }
   const input = asInputObject(rawInput);
   const callerOrg = normalizeOrgId(user.organizationId);
 
@@ -118,12 +126,22 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       defaultKeyPairId = entryRec.keyPairId;
     }
   } else if (typeof input.fileBase64 === "string" && input.fileBase64.length > 0) {
-    payloadBytes = fromBase64(input.fileBase64);
+    try {
+      validateBase64InputSize(input.fileBase64, MAX_FILE_BYTES + 32_768, "fileBase64");
+      payloadBytes = fromBase64(input.fileBase64);
+    } catch (err) {
+      ctx.throwError(413, "VAULT_FILE_SIZE", err instanceof Error ? err.message : "File payload too large.");
+    }
     isFile = true;
     const rawName = typeof input.fileName === "string" ? input.fileName : "file.vault";
     outputFileName = rawName.endsWith(".vault") ? rawName.slice(0, -6) : `decrypted-${rawName}`;
   } else if (typeof input.ciphertextBase64 === "string" && input.ciphertextBase64.trim()) {
-    payloadBytes = fromBase64(input.ciphertextBase64);
+    try {
+      validateBase64InputSize(input.ciphertextBase64, MAX_FILE_BYTES + 32_768, "ciphertextBase64");
+      payloadBytes = fromBase64(input.ciphertextBase64);
+    } catch (err) {
+      ctx.throwError(413, "VAULT_TEXT_TOO_LARGE", err instanceof Error ? err.message : "Ciphertext payload too large.");
+    }
   } else {
     ctx.throwError(400, "VAULT_INPUT_REQUIRED", "Select a stored entry/file or provide a VLTQ payload to decrypt.");
   }
@@ -162,7 +180,10 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       if (!envelopeDoc || String(envelopeDoc.teamId || "") !== keyAuthz.teamId) {
         ctx.throwError(404, "VAULT_ENVELOPE_MISSING", "Encrypted private key envelope not found.");
       }
-      kekBytes = await getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
+      kekBytes = await getMasterKekForVersion(
+        ctx,
+        typeof envelopeDoc.kekId === "string" ? envelopeDoc.kekId : undefined
+      );
       const sealingOwnerUserId = String(envelopeDoc.ownerUserId || keyRec.ownerUserId || user.userId);
       secretKey = await openPrivateKey(
         envelopeDoc as unknown as PrivateKeyEnvelope,

@@ -237,6 +237,19 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
       const teamsRes = await api.listTeams();
       assert.equal(teamsRes.orgId, "org-1");
       assert.equal(teamsRes.teams[0].name, "SecOps");
+
+      const codeReq = await api.requestKeyVerificationCode({ keyPairId: "kp-1", operation: "download_zip" });
+      assert.ok(codeReq);
+      await api.sendKeyPairByEmail({
+        keyPairId: "kp-1",
+        recipientEmail: "bob@example.com",
+        codeId: "c-1",
+        verificationCode: "123456",
+      });
+      await assert.rejects(
+        () => auth.inviteOrgUser({ email: "x@example.com", roles: ["clouduser"] }),
+        /Role must be one of vault-org-admin/
+      );
     } finally {
       mockFetchHandler = null;
       client.clearInMemoryTokens();

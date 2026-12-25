@@ -38,7 +38,7 @@ export const PROCESS_FLOW_CARDS: ProcessFlowCard[] = [
     steps: [
       "Open Keys, choose Personal Keystore or a Team Vault (editor/owner), add an optional >=12-char key passphrase, and generate or import (.pub.json + .key.json).",
       "Backend seals private keys using a unique per-keypair wrapping key derived from VAULT_KEY_ENCRYPTION_MASTER_KEY in mr_vault_key_envelopes.",
-      "Use Public .json freely for encrypting; use Export .zip (MFA) to download keys after server-verified TOTP/Email MFA."
+      "Use Public .json freely for encrypting; both Download .zip (Code) and Send Keypair (Email) require a 6-digit Public & Private Key ZIP verification code emailed to your account plus MFA step-up."
     ],
     guardrail: "Private keys remain zeroized after use and never leave the backend unless exported with single-use MFA."
   },
@@ -69,9 +69,9 @@ export const PROCESS_FLOW_CARDS: ProcessFlowCard[] = [
     title: "6. Email Magic-Link Sharing Flow",
     summary: "Share an encrypted text entry or file with a recipient email via a time-limited, claim-limited magic link.",
     steps: [
-      "Click Share (Email) on any saved entry or file (requires personal ownership or team editor/owner role + MFA step-up).",
-      "Backend seals VLTQ payload in 384 KiB KEK-wrapped chunks, mints an HMAC magic token, and sends VaultMagicShareLink email via Blocks Mail.",
-      "The signed-in recipient opens /share#<token>, completes their own MFA step-up, verifies SHA-256, and decrypts using password + salt shared out-of-band."
+      "Click Share (Email) on any saved entry or file (requires personal ownership or team editor/owner role + MFA step-up), choose VaultCustomLinkShare (with optional sender note) or VaultMagicShareLink, or use Send Keypair (Email) on a stored keypair after 6-digit verification code + MFA.",
+      "Backend seals payloads in 384 KiB KEK-wrapped chunks, mints an HMAC magic token, and sends the selected Blocks Mail template (VaultCustomLinkShare, VaultMagicShareLink, or VaultKeyPairEmailShare).",
+      "The signed-in recipient opens /share#<token>, completes MFA step-up, verifies SHA-256 integrity, and receives the VLTQ payload or sealed keypair ZIP."
     ],
     guardrail: "Magic links and emails never carry passwords, salts, plaintext, or private keys."
   },

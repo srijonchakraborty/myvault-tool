@@ -770,7 +770,7 @@
     {
       "schemaName": "VaultTeamMember",
       "policyName": "vault-teammember-auth-write",
-      "policyDescription": "Authenticated users with UserId claim can create VaultTeamMember rows",
+      "policyDescription": "Only the owner of the referenced VaultTeam can insert VaultTeamMember rows",
       "policyType": 0,
       "operation": 1,
       "fieldNames": [],
@@ -779,7 +779,22 @@
       "ruleGroup": {
         "logicalOperator": 0,
         "rules": [
-          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeam",
+              "fieldName": "ItemId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "ownerUserId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -797,7 +812,6 @@
         "logicalOperator": 1,
         "rules": [
           { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
-          { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
           {
             "leftSource": 1,
             "leftOperand": "teamId",
@@ -821,7 +835,7 @@
     {
       "schemaName": "VaultTeamMember",
       "policyName": "vault-teammember-owner-delete",
-      "policyDescription": "Team owners or the member themselves can delete VaultTeamMember rows",
+      "policyDescription": "Only team owners can delete VaultTeamMember rows",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],
@@ -831,7 +845,6 @@
         "logicalOperator": 1,
         "rules": [
           { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
-          { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
           {
             "leftSource": 1,
             "leftOperand": "teamId",

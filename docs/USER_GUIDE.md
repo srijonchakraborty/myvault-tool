@@ -82,8 +82,9 @@ Mr. Vault uses hybrid **X-Wing (`ml_kem768_x25519`)** keypairs. Private keys are
    - Click **Generate & Seal Keypair**.
 2. **Import Existing Keypair:** Upload matching `.pub.json` and `.key.json` files; the backend verifies the cryptographic match before sealing.
 3. **Share Public Key (`.pub.json`):** Click **Public .json** to download and give your public key to anyone encrypting data for you.
-4. **Export Keypair Backup (`.zip`, MFA required):** Team owners or personal owners can export a ZIP archive containing both `.pub.json` and `.key.json` after completing MFA step-up (and supplying the key-protection passphrase if enabled).
-5. **Revoke:** Blocks future encryptions with that keypair while preserving MFA-gated decryption of legacy payloads.
+4. **Download Keypair Backup (`.zip`, Verification Code + MFA):** Team owners or personal owners click **Download .zip (Code)** -> backend emails a single-use 6-digit code (`VaultKeyPairVerificationCode`, subject/purpose explicitly for *Public & Private Key ZIP Download*) -> enter code and complete MFA step-up -> download `.zip` containing `.pub.json` and `.key.json`.
+5. **Send Public & Private Keypair ZIP to Email (`Send Keypair (Email)`):** Owners click **Send Keypair (Email)** -> enter recipient email, expiry, and claim limit -> click **Send Verification Code to My Email** (`VaultKeyPairVerificationCode`, purpose *Send Public & Private Keypair ZIP*) -> enter the 6-digit code and complete MFA step-up -> backend seals the ZIP in `mr_vault_share_chunks` and emails a single-use magic claim link via `VaultKeyPairEmailShare` (raw private key bytes are never placed inside emails).
+6. **Revoke:** Blocks future encryptions with that keypair while preserving MFA-gated decryption of legacy payloads.
 
 ---
 
@@ -108,12 +109,12 @@ Mr. Vault uses hybrid **X-Wing (`ml_kem768_x25519`)** keypairs. Private keys are
 ## 7. Email Magic-Link Sharing (`Share (Email)`)
 
 1. On any saved entry or encrypted file (where you are owner or team `editor`/`owner`), click **Share (Email)**.
-2. Enter the **Recipient email address**, expiry (**1 hour – 7 days**), and **Max claims** (**1 – 10**).
-3. Complete **MFA Step-Up**. The backend seals the `VLTQ` payload in 384 KiB chunks, creates an HMAC-signed magic link, and emails it via Blocks Mail (`VaultMagicShareLink`). If email delivery falls back (`emailSent: false`), copy the one-time link shown once.
+2. Enter the **Recipient email address**, expiry (**1 hour – 7 days**), **Max claims** (**1 – 10**), choose **Email template** (**`VaultCustomLinkShare`** with custom styled HTML + optional **Sender Note**, or classic **`VaultMagicShareLink`**), and complete **MFA Step-Up**.
+3. The backend seals the `VLTQ` payload in 384 KiB chunks, creates an HMAC-signed magic link (`/share#<token>`), and emails it via SELISE Blocks Mail. If email delivery fails (`emailSent: false`), copy the one-time link shown once.
 4. Send the **Encryption password** and **12-character salt** to the recipient **out-of-band** (never in the link or email).
 5. When the recipient opens `https://dxtabn-exboa.slsblx.com/share#<token>`:
    - They sign in via SELISE Blocks SSO with the **exact matching recipient email**.
-   - Click **Inspect** -> **Claim & Load / Download (MFA)** -> complete MFA step-up -> decrypt using the out-of-band password and salt (+ private key if encrypted with their keypair).
+   - Click **Inspect** -> **Claim & Load / Download (MFA)** -> complete MFA step-up -> receive the VLTQ entry, `.vault` file, or Public & Private Keypair ZIP (`keypair` shares auto-download the `.zip`).
 
 ---
 

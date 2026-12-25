@@ -107,6 +107,9 @@ export function serializeSecretKey(secretKey: Bytes): string {
 }
 
 export function parsePublicKeyJson(text: string): Bytes {
+  if (typeof text !== "string" || text.length > 32_768) {
+    throw new Error("PQC public key payload is missing or exceeds maximum size.");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -128,12 +131,16 @@ export function parsePublicKeyJson(text: string): Bytes {
   }
   const bytes = fromBase64(obj.publicKey);
   if (bytes.length !== XWING_PUBLIC_KEY_LEN) {
+    zeroize(bytes);
     throw new Error(`Invalid PQC public key length (expected ${XWING_PUBLIC_KEY_LEN} bytes).`);
   }
   return bytes;
 }
 
 export function parseSecretKeyJson(text: string): Bytes {
+  if (typeof text !== "string" || text.length > 32_768) {
+    throw new Error("PQC private key payload is missing or exceeds maximum size.");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -155,6 +162,7 @@ export function parseSecretKeyJson(text: string): Bytes {
   }
   const bytes = fromBase64(obj.secretKey);
   if (bytes.length !== XWING_SECRET_KEY_LEN) {
+    zeroize(bytes);
     throw new Error(`Invalid PQC private key length (expected ${XWING_SECRET_KEY_LEN} bytes).`);
   }
   return bytes;
@@ -280,6 +288,7 @@ export async function unwrapWithPqc(payload: Bytes, secretKey: Bytes): Promise<B
   }
 
   if (!isVlt2(inner)) {
+    zeroize(inner);
     throw new Error("Unwrapped PQC payload did not contain a valid inner VLT2 ciphertext.");
   }
   return inner;

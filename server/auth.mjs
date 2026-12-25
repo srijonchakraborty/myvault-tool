@@ -156,7 +156,7 @@ export class AuthStore {
       fs.writeFileSync(
         this.initialPasswordFile,
         `Username: ${validUsername}\r\nInitial password: ${password}\r\n\r\nYou will be required to change this password immediately on first login.\r\nThis file is deleted automatically once the password is changed.\r\n`,
-        "utf8"
+        { encoding: "utf8", mode: 0o600 }
       );
       passwordFile = this.initialPasswordFile;
     }

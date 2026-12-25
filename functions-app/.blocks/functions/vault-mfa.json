@@ -8,5 +8,7 @@
     { "method": "POST", "path": "/vault/mfa/challenge" },
     { "method": "POST", "path": "/vault/mfa/verify" }
   ],
+  "rateLimitPerMinute": 20,
+  "bodyLimitBytes": 65536,
   "tags": ["vault", "mfa", "security"]
 }

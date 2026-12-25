@@ -186,6 +186,13 @@ export function createVaultServer({ config, authStore, vaultDb, log = () => {} }
 
   function checkLoginRateLimit(ip) {
     const now = Date.now();
+    if (loginHits.size > 5000) {
+      for (const [key, timestamps] of loginHits) {
+        const fresh = timestamps.filter((ts) => now - ts < LOGIN_RATE_WINDOW_MS);
+        if (fresh.length === 0) loginHits.delete(key);
+        else loginHits.set(key, fresh);
+      }
+    }
     const list = (loginHits.get(ip) || []).filter((ts) => now - ts < LOGIN_RATE_WINDOW_MS);
     if (list.length >= LOGIN_RATE_MAX) {
       loginHits.set(ip, list);
@@ -462,7 +469,7 @@ export function createVaultServer({ config, authStore, vaultDb, log = () => {} }
 
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      const url = new URL(req.url || "/", "http://localhost");
       const pathname = url.pathname;
 
       if (basePath && pathname === basePath) {

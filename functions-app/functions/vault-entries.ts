@@ -1,7 +1,7 @@
 import { writeAuditEvent } from "@lib/audit";
 import { asInputObject, requireUser, resolveAction } from "@lib/auth";
 import { requireMfaStepUp } from "@lib/mfa-guard";
-import { extractItemId, extractItems, extractSingleItem } from "@lib/storage";
+import { extractItemId, extractSingleItem, listAllCollectionItems } from "@lib/storage";
 import { authorizeVaultResource, listUserActiveTeamMap, normalizeOrgId } from "@lib/teams";
 import { validateResourceId } from "@lib/validation";
 
@@ -15,27 +15,23 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     const query = typeof input.query === "string" ? input.query.trim().toLowerCase() : "";
     const filterTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
     const callerOrg = normalizeOrgId(user.organizationId);
-    const [res, teamMap] = await Promise.all([
-      col.list({
-        pageNo: 1,
-        pageSize: 100,
-        fields: [
-          "label",
-          "format",
-          "suite",
-          "keyPairId",
-          "keyFingerprint",
-          "encryptedAt",
-          "ownerUserId",
-          "teamId",
-          "orgId",
-          "OrganizationId",
-        ],
-      }),
+    const [rows, teamMap] = await Promise.all([
+      listAllCollectionItems(ctx, "VaultEntry", [
+        "label",
+        "format",
+        "suite",
+        "keyPairId",
+        "keyFingerprint",
+        "encryptedAt",
+        "ownerUserId",
+        "teamId",
+        "orgId",
+        "OrganizationId",
+      ]),
       listUserActiveTeamMap(ctx, user),
     ]);
 
-    const items = extractItems(res, "VaultEntry")
+    const items = rows
       .filter((rec) => normalizeOrgId(rec.orgId ?? rec.OrganizationId) === callerOrg)
       .filter((rec) => {
         const tid = typeof rec.teamId === "string" ? rec.teamId.trim() : "";

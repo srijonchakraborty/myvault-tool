@@ -153,6 +153,17 @@ function extractMfaId(res: unknown): string | null {
   return null;
 }
 
+export async function purgeExpiredMfaRecords(ctx: FnContext, now = Date.now()): Promise<void> {
+  try {
+    await Promise.all([
+      ctx.db.collection(CHALLENGES_COLLECTION).deleteMany({ expiresAt: { $lt: now } }),
+      ctx.db.collection(GRANTS_COLLECTION).deleteMany({ expiresAt: { $lt: now } }),
+    ]);
+  } catch {
+    // Best-effort cleanup of expired MFA state.
+  }
+}
+
 export async function createAndStoreMfaChallenge(
   ctx: FnContext,
   params: { userId: string; purpose: MfaPurpose; resourceId: string; mfaType: number }
@@ -210,6 +221,7 @@ export async function createAndStoreMfaChallenge(
   const challengeId = randomIdHex(16);
   const now = Date.now();
   const expiresAt = now + MFA_STEP_UP_TTL_MS;
+  await purgeExpiredMfaRecords(ctx, now);
   await ctx.db.collection(CHALLENGES_COLLECTION).insertOne({
     challengeId,
     mfaId,

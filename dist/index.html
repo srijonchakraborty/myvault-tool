@@ -216,7 +216,7 @@
 
       <details class="card accordion" open>
         <summary>
-          <span class="summary-main">Stored keypairs <span class="summary-sub">Export requires MFA step-up</span></span>
+          <span class="summary-main">Stored keypairs <span class="summary-sub">Download / Email ZIP requires Verification Code + MFA</span></span>
         </summary>
         <div class="accordion-body">
           <div class="toolbar">
@@ -620,9 +620,18 @@
       </div>
     </div>
 
+    <label for="share-template-purpose">Email template</label>
+    <select id="share-template-purpose">
+      <option value="VaultCustomLinkShare" selected>Custom Link Share (VaultCustomLinkShare · Rich HTML + Note)</option>
+      <option value="VaultMagicShareLink">Classic Link Share (VaultMagicShareLink)</option>
+    </select>
+
+    <label for="share-custom-note">Optional sender note (included in custom email — never include passwords or keys)</label>
+    <input id="share-custom-note" type="text" maxlength="300" autocomplete="off" placeholder="Optional note for recipient">
+
     <label class="checkbox-row">
       <input id="share-send-email" type="checkbox" checked>
-      <span>Send magic link email via SELISE Blocks Mail (<code>VaultMagicShareLink</code>)</span>
+      <span>Send magic link email via SELISE Blocks Mail</span>
     </label>
 
     <p class="hint">Zero-knowledge note: password, 12-char salt, and private keys are never included in the link or email. Share decryption credentials out-of-band.</p>
@@ -640,6 +649,101 @@
     <div class="actions">
       <button id="share-create-btn" type="button">Create &amp; Send Magic Link (MFA)</button>
       <button id="share-close-btn" type="button" class="plain">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Keypair ZIP Download Verification Code Dialog -->
+<dialog id="key-code-modal" class="modal">
+  <div class="modal-card">
+    <div class="brand-row">
+      <h2>Verify Public &amp; Private Key ZIP Download</h2>
+      <span class="badge">Email Code + MFA</span>
+    </div>
+    <p id="key-code-modal-desc" class="hint">A 6-digit verification code for Public &amp; Private Key ZIP Download is emailed to your account.</p>
+
+    <div id="key-code-passphrase-row" hidden>
+      <label for="key-code-passphrase">Key-protection passphrase (required for passphrase-sealed key)</label>
+      <input id="key-code-passphrase" type="password" autocomplete="off" placeholder="Enter key-protection passphrase">
+    </div>
+
+    <div class="actions">
+      <button id="key-code-resend-btn" type="button" class="plain">Send / Resend Verification Code</button>
+    </div>
+
+    <label for="key-code-input">6-digit verification code (from email)</label>
+    <input id="key-code-input" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="Enter 6-digit code">
+
+    <p id="key-code-status" role="status" class="status-banner"></p>
+
+    <div class="actions">
+      <button id="key-code-confirm-btn" type="button" disabled>Verify Code &amp; Download ZIP</button>
+      <button id="key-code-cancel-btn" type="button" class="plain">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Send Public & Private Keypair ZIP to Specific Email Dialog -->
+<dialog id="key-send-modal" class="modal">
+  <div class="modal-card">
+    <div class="brand-row">
+      <h2>Send Public &amp; Private Keypair ZIP</h2>
+      <span class="badge">Email-Bound · Verified</span>
+    </div>
+    <p id="key-send-modal-desc" class="hint">Seal the keypair ZIP (<code>vault-pqc.pub.json</code> + <code>vault-pqc.key.json</code>) and send a magic claim link to the recipient after verifying your email code.</p>
+
+    <label for="key-send-recipient">Recipient email address</label>
+    <input id="key-send-recipient" type="email" autocomplete="off" placeholder="recipient@example.com">
+
+    <div class="field-grid">
+      <div>
+        <label for="key-send-ttl-hours">Expires in</label>
+        <select id="key-send-ttl-hours">
+          <option value="1">1 hour</option>
+          <option value="24" selected>24 hours</option>
+          <option value="72">3 days (72 hours)</option>
+          <option value="168">7 days (168 hours)</option>
+        </select>
+      </div>
+      <div>
+        <label for="key-send-max-uses">Max claims</label>
+        <select id="key-send-max-uses">
+          <option value="1" selected>1 (Single-use)</option>
+          <option value="3">3 claims</option>
+          <option value="5">5 claims</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="key-send-passphrase-row" hidden>
+      <label for="key-send-passphrase">Key-protection passphrase (required for passphrase-sealed key)</label>
+      <input id="key-send-passphrase" type="password" autocomplete="off" placeholder="Enter key-protection passphrase">
+    </div>
+
+    <div class="actions">
+      <button id="key-send-request-code-btn" type="button" class="plain">Send Verification Code to My Email</button>
+    </div>
+
+    <div id="key-send-verify-box" class="save-box" hidden>
+      <label for="key-send-code-input">6-digit Public &amp; Private Key ZIP Verification Code</label>
+      <input id="key-send-code-input" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="Enter 6-digit code from your email">
+      <div class="actions">
+        <button id="key-send-confirm-btn" type="button">Verify &amp; Email Keypair ZIP</button>
+      </div>
+    </div>
+
+    <p id="key-send-status" role="status" class="status-banner"></p>
+
+    <div id="key-send-result-box" class="save-box" hidden>
+      <div class="label-row">
+        <label for="key-send-link-output">Keypair Claim Magic Link (shown once)</label>
+        <button id="key-send-copy-btn" type="button" class="plain small">Copy link</button>
+      </div>
+      <textarea id="key-send-link-output" rows="3" readonly spellcheck="false"></textarea>
+    </div>
+
+    <div class="actions">
+      <button id="key-send-close-btn" type="button" class="plain">Close</button>
     </div>
   </div>
 </dialog>

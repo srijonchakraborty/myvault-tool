@@ -8,8 +8,8 @@ import {
   downloadPrivateVaultFileBytes,
   extractCreatedId,
   extractItemId,
-  extractItems,
   extractSingleItem,
+  listAllCollectionItems,
   uploadPrivateVaultFile,
 } from "@lib/storage";
 import {
@@ -36,33 +36,29 @@ export default async function (rawInput: unknown, ctx: FnContext) {
   if (action === "list") {
     const query = typeof input.query === "string" ? input.query.trim().toLowerCase() : "";
     const filterTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
-    const [res, teamMap] = await Promise.all([
-      filesCol.list({
-        pageNo: 1,
-        pageSize: 100,
-        fields: [
-          "fileId",
-          "originalFileName",
-          "storedFileName",
-          "mimeType",
-          "sizeBytes",
-          "encryptedSizeBytes",
-          "sha256",
-          "format",
-          "suite",
-          "keyPairId",
-          "keyFingerprint",
-          "ownerUserId",
-          "teamId",
-          "orgId",
-          "OrganizationId",
-          "uploadedAt",
-        ],
-      }),
+    const [rows, teamMap] = await Promise.all([
+      listAllCollectionItems(ctx, "VaultFile", [
+        "fileId",
+        "originalFileName",
+        "storedFileName",
+        "mimeType",
+        "sizeBytes",
+        "encryptedSizeBytes",
+        "sha256",
+        "format",
+        "suite",
+        "keyPairId",
+        "keyFingerprint",
+        "ownerUserId",
+        "teamId",
+        "orgId",
+        "OrganizationId",
+        "uploadedAt",
+      ]),
       listUserActiveTeamMap(ctx, user),
     ]);
 
-    const items = extractItems(res, "VaultFile")
+    const items = rows
       .filter((rec) => normalizeOrgId(rec.orgId ?? rec.OrganizationId) === callerOrg)
       .filter((rec) => {
         const tid = typeof rec.teamId === "string" ? rec.teamId.trim() : "";

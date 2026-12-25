@@ -17,15 +17,15 @@ Convert Vault from a browser-side encryption app backed by local SQLite / Turso 
 | Area | Current State on `D3624fe80c197453893d2dbc478e8e76d` | Status / Next Action |
 |---|---|---|
 | Project | `Mr. Vault`, `dev`, `https://dxtabn-exboa.slsblx.com` | Live (`4d5e17d`, build `942abf62`) |
-| Release repo | `srijonchakraborty/myvault-tool` (`58d0364d-d50e-4467-954b-641866490ec3`), linked branch **`dev`** | Sync `mr-vault` -> `dev` before `blocks release deploy` |
-| OIDC / SSO | Public PKCE OIDC client `8db01e2d-14dc-4061-bd80-fbd844ed7d14`, `blocksapi.slsblx.com` + `iam.seliseblocks.com` | Live; `requireMfa` temporarily off during login test — re-enable for enforcement |
-| Users & Roles | 2 test users (`srijonchakraborty2025selise@gmail.com` active; `srijonchakraborty2022selise@gmail.com` pending); `clouduser` role | Ensure test users hold `clouduser` role (needed for `blocks-logic::mail::manage`) |
+| Release repo | `<GITHUB_OWNER>/<REPO>` (`58d0364d-d50e-4467-954b-641866490ec3`), linked branch **`dev`** | Sync `mr-vault` -> `dev` before `blocks release deploy` |
+| OIDC / SSO | Public PKCE OIDC client `8db01e2d-14dc-4061-bd80-fbd844ed7d14`, `blocksapi.slsblx.com` + `iam.seliseblocks.com` | Live; enforce `--require-mfa --allowed-mfa-methods 1,2` |
+| Users & Roles | Organization-scoped test accounts (`vault-org-admin`, `vault-member`, `vault-viewer`) | Least-privilege RBAC roles (`blocks iam roles`) |
 | MFA Policy | `MFA_STEP_UP_ENABLED=false` (reversible toggle in Function config), tenant MFA policy temporarily off | Re-enable tenant MFA policy, OIDC `--require-mfa`, and `MFA_STEP_UP_ENABLED=true` after E2E smoke test |
 | Data Gateway | `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultAuditLog` live with owner-only RLS (`accessLevel: 3`) | Add `VaultShareLink` schema + owner-only RLS + `blocks data sync` |
 | Storage | `Default` (platform-managed `Azure`), Private creator-only uploads in `mr-vault-encrypted` | Live |
 | Functions | 8 live functions (`free` plan, 384 MiB RAM, 30 min idle sleep, 120s timeout) | Add `vault-share` function + push & deploy `functions-app/` |
 | Secrets | `VAULT_KEY_ENCRYPTION_MASTER_KEY`, `VAULT_MFA_GRANT_SECRET`, `oidc-client-secret`, `data-source` | Allowed in Functions (`VAULT_KEY_ENCRYPTION_MASTER_KEY`, `VAULT_MFA_GRANT_SECRET`) |
-| Mail | `Default` (`blocks@selise.io`, `ee01ceae-6332-4e83-b5f3-92a5abd9b326`), 8 platform templates | Add `VaultMagicShareLink` (`en-US`) template via `blocks mail template save` |
+| Mail | `Default` (`Default` config `ee01ceae-6332-4e83-b5f3-92a5abd9b326`) + custom templates (`VaultCustomLinkShare`, `VaultKeyPairVerificationCode`, `VaultKeyPairEmailShare`, `VaultMagicShareLink`) | Provision templates via `blocks mail template save --dry-run` -> `--yes` |
 
 ## Delivered & Planned Phases
 
@@ -60,7 +60,7 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 1. **Magic Link Token (`VLT_SHARE_v1`):**
    - Payload `{ v: 1, sid, jti, uid, rem, iat, exp }` signed with HMAC-SHA256 using a domain-separated key derived via `HKDF-SHA256(VAULT_MFA_GRANT_SECRET, salt="MRVAULT-MAGIC-SHARE-v1", info="magic-link-hmac")`.
    - Only SHA-256 `tokenHash` is persisted in `mr_vault_share_links`; the raw token is emailed once and returned once on creation.
-   - Magic link URL uses the URL hash fragment: `https://dxtabn-exboa.slsblx.com/share#<token>` (with `?share=<token>` parser fallback), preventing browsers from leaking tokens in HTTP `Referer` headers or server access logs.
+   - Magic link URL uses the URL hash fragment: `https://dxtabn-exboa.slsblx.com/share#<token>` (fragment-only parsing), preventing browsers from leaking tokens in HTTP `Referer` headers or server access logs.
 2. **Recipient Identity & Visibility:**
    - `vault-share` enforces `visibility: "signed-in"` (G-08 compliant).
    - Recipient opens the magic link -> SPA saves pending token in `sessionStorage` across hosted OIDC SSO login -> signs in -> `vault-share` verifies `caller.email.toLowerCase() === share.recipientEmail`.
@@ -91,11 +91,17 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 2. **Team Vaults (`VaultTeam` + `VaultTeamMember` + `vault-teams`):** Added organization-isolated Team Vaults with `owner` / `editor` / `viewer` role hierarchy, `EXISTS_IN` Data Gateway `Custom (3)` RLS, shared PQC keys (`mr_vault_key_envelopes` metadata), shared entries, private team Data Storage directory ACLs (`mr-vault-team-<teamId>`), and team-scoped audit events.
 3. **User Guide & Process Flow Documentation:** Added [USER_GUIDE.md](./USER_GUIDE.md), [PROCESS_FLOWS.md](./PROCESS_FLOWS.md), and the interactive in-app **User Guide** (`#panel-guide`) tab (`src/features/guide-content.ts`).
 
-### Phase 9 — Future Feature Roadmap
-1. **Mandatory MFA Re-Enablement & Live Two-User Isolation Audit:** Flip `MFA_STEP_UP_ENABLED=true`, re-enable tenant MFA policy + OIDC `--require-mfa`, and verify cross-user RLS and share recipient mismatch denials with two active accounts.
-2. **Scheduled Expired-Share & Grant Cleanup (`schedule` trigger):** Periodic cron maintenance function purging expired `mr_vault_share_chunks`, `mr_vault_mfa_challenges`, and `mr_vault_mfa_grants`.
-3. **Real-Time Notifier Inbox & Security Workflows (`blocks-notifier` + `blocks-workflow`):** Live WebSocket inbox for share events/IAM alerts and automated audit alerting.
-4. **KEK Rotation (`v1` -> `v2`):** Dual-read key-envelope migration for `VAULT_KEY_ENCRYPTION_MASTER_KEY` without re-encrypting stored VLTQ payloads.
+### Phase 9 — Security Assessment & Remediation Hardening (Implemented)
+1. **ARTEX Security Report ([docs/ARTEX_SECURITY_REPORT.md](./ARTEX_SECURITY_REPORT.md)):** Completed multi-stage assessment with zero PII/credentials.
+2. **Backend Authorization & Storage Hardening (`C-02`, `H-01..H-05`, `M-02..M-05`, `L-01..L-03`):**
+   - Moved team authorization (`requireTeamMembership`, `listUserActiveTeamMap`, `authorizeVaultResource`) exclusively to backend-only `ctx.db` (`mr_vault_teams` + `mr_vault_team_members`), and removed `userId == UserId` self-escalation from `blocks/data/rules.json`.
+   - Added directory ACL revocation (`revokeTeamDirectoryMemberAccess`), org-membership verification in `handleAddMember` + `directory`, auto-revocation + team-owner visibility for team magic shares, paginated `listAllCollectionItems` queries, and `joinedAt`-scoped non-owner team audit history.
+   - Added per-function `rateLimitPerMinute` + `ctx.cache.increment` throttling, expired record cleanup (`mr_vault_mfa_*`, `mr_vault_share_chunks`, `mr_vault_key_codes`), `functions-app/package-lock.json`, multi-KEK `v1`/`v2` lookup, pre-decode Base64 size validation, error-path zeroization, `no-store` HTML caching, frontend state/clipboard auto-clearing, fragment-only `#share` links, and legacy `server/`/`api/`/`web.config` hardening.
+
+### Phase 10 — Custom Share Template, Keypair ZIP Email Delivery & Key Verification Codes (Current Implementation)
+1. **Custom Link Share Template (`VaultCustomLinkShare`):** Custom HTML link-share template (`en-US`) supporting workspace scope, key fingerprint badge, and sanitized optional `SenderNote`, while keeping `VaultMagicShareLink` selectable as classic fallback.
+2. **Public & Private Keypair ZIP Email Delivery (`VaultKeyPairEmailShare`):** `vault-keys` action `send-email` seals `[vault-pqc.pub.json, vault-pqc.key.json]` ZIP bytes using `sealKeypairZipPayload` (`KEYSHARE` domain-separated chunk sealing), creates an email-bound single-use claim link (`/share#<token>`, `resourceType: "keypair"`), and delivers it via `VaultKeyPairEmailShare` without ever putting plaintext private keys in emails.
+3. **Keypair ZIP Verification Codes (`VaultKeyPairVerificationCode`):** Both downloading (`download_zip`) and emailing (`send_zip_email`) Public & Private Keypair ZIPs require a CSPRNG 6-digit single-use verification code emailed to the key owner (`POST /vault/keys/code/request`) with `"Public & Private Key ZIP"` subject & purpose, stored hashed in `mr_vault_key_codes` (10 min TTL, max 5 attempts), paired with server-side MFA step-up when enabled.
 
 ## Risk Register
 
@@ -103,8 +109,8 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 |---|---|
 | Blocks Release repo is linked to `dev`, not `mr-vault` | Documented in [DEPLOYMENT.md](./DEPLOYMENT.md); push `mr-vault` -> `origin/mr-vault` and `mr-vault:dev` before `blocks release deploy`. |
 | Free-plan Function App sleeps after 30 min idle (`503 FN_WAKING` / TCP drop) | Frontend retries `FN_WAKING` and transient network drops on read-only calls (`4d5e17d`). |
-| `ctx.db` 900 KB per-answer limit on shared files | `mr_vault_share_chunks` splits sealed VLTQ payloads into 384 KiB chunks (~512 KiB Base64), well below 900 KB. |
-| Sender lacks `clouduser` role (`blocks-logic::mail::manage`) | `vault-share` surfaces `emailSent: false` + one-time `magicLink` fallback, and [DEPLOYMENT.md](./DEPLOYMENT.md) documents assigning `clouduser`. |
-| Email client or OIDC redirect strips URL `#fragment` | `bootstrap()` saves pending `/share#<token>` (or `?share=`) to `sessionStorage` before hosted OIDC redirect. |
+| `ctx.db` 900 KB per-answer limit on shared files & keypairs | `mr_vault_share_chunks` splits sealed VLTQ and keypair ZIP payloads into 384 KiB chunks (~512 KiB Base64), well below 900 KB. |
+| Sender lacks `blocks-logic::mail::manage` / `send-any` permission | `sendTemplateMail` tries `mail.send` then `mail.sendToAny`; `vault-share` / `vault-keys` also surface one-time `magicLink` if email delivery fails. |
+| Email client or OIDC redirect strips URL `#fragment` | `bootstrap()` saves pending `/share#<token>` to `sessionStorage` before hosted OIDC redirect and clears on logout. |
 | Impersonated CLI tokens bypass Data Gateway RLS | Test RLS and share isolation using two real non-admin user tokens. |
-| `VAULT_KEY_ENCRYPTION_MASTER_KEY` rotation | Key envelopes and share envelopes record `kekId` (`"v1"`); never overwrite `v1` before migrating. |
+| `VAULT_KEY_ENCRYPTION_MASTER_KEY` rotation | Key envelopes and share envelopes record `kekId` (`"v1"`/`"v2"`); `getMasterKekForVersion` supports dual-KEK reads via `VAULT_KEY_ENCRYPTION_MASTER_KEY_V2`. |

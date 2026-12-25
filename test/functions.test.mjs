@@ -22,6 +22,7 @@ let shareMod;
 let authMod;
 let storageMod;
 let teamsMod;
+let keyCodesMod;
 
 async function loadTsModule(relPath, outName) {
   const entry = path.resolve("functions-app/lib", relPath);
@@ -53,7 +54,7 @@ async function loadTsModule(relPath, outName) {
 
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-fn-test-"));
-  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod, authMod, storageMod, teamsMod] = await Promise.all([
+  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod, authMod, storageMod, teamsMod, keyCodesMod] = await Promise.all([
     loadTsModule("crypto.ts", "crypto.mjs"),
     loadTsModule("pqc.ts", "pqc.mjs"),
     loadTsModule("envelope.ts", "envelope.mjs"),
@@ -65,6 +66,7 @@ before(async () => {
     loadTsModule("auth.ts", "auth.mjs"),
     loadTsModule("storage.ts", "storage.mjs"),
     loadTsModule("teams.ts", "teams.mjs"),
+    loadTsModule("key-codes.ts", "key-codes.mjs"),
   ]);
 });
 
@@ -587,5 +589,109 @@ describe("complete library coverage (crypto, auth, validation, storage, mfa-guar
     );
     assert.equal(authz.isTeam, true);
     assert.equal(authz.teamRole, "owner");
+  });
+
+  it("covers keypair verification codes, custom share templates, multi-KEK, and bounded validators (key-codes.ts)", async () => {
+    const { createInMemoryPlatformState } = await import("./helpers/mock-fn-context.mjs");
+
+    // Validation & password diversity hardening (M-04)
+    assert.throws(() => valMod.validateEncryptionPassword("aaaaaaaaaaaa", true));
+    assert.equal(valMod.validateEncryptionPassword("123456789012", true), "123456789012");
+    assert.throws(() => valMod.validateOptionalNote("bad\x00note"));
+    assert.equal(valMod.validateOptionalNote("  Team runbook note  "), "Team runbook note");
+    assert.throws(() => valMod.validateBase64InputSize("A".repeat(100), 16, "payload"));
+
+    assert.equal(shareMod.sanitizeShareTemplatePurpose(undefined), "VaultCustomLinkShare");
+    assert.equal(shareMod.sanitizeShareTemplatePurpose("VaultMagicShareLink"), "VaultMagicShareLink");
+    assert.throws(() => shareMod.sanitizeShareTemplatePurpose("BadTemplate"));
+
+    const code1 = keyCodesMod.generateNumericKeyCode();
+    assert.match(code1, /^\d{6}$/);
+
+    const kekV2 = crypto.randomBytes(32).toString("base64");
+    const state = createInMemoryPlatformState({ secrets: { VAULT_KEY_ENCRYPTION_MASTER_KEY_V2: kekV2 } });
+    const ctxAlice = state.makeContext({ userId: "alice-1", email: "alice@example.com", displayName: "Alice" });
+    const aliceUser = authMod.requireUser(ctxAlice);
+
+    const k1 = await authMod.getMasterKekForVersion(ctxAlice, "v1");
+    const k2 = await authMod.getMasterKekForVersion(ctxAlice, "v2");
+    assert.equal(k1.length, 32);
+    assert.notEqual(Buffer.from(k1).toString("base64"), Buffer.from(k2).toString("base64"));
+
+    // Request keypair download verification code -> emails VaultKeyPairVerificationCode
+    const issued = await keyCodesMod.createAndSendKeyVerificationCode(ctxAlice, aliceUser, {
+      keyPairId: "kp-1",
+      keyLabel: "Prod PQC Key",
+      keyFingerprint: "abcdef0123456789",
+      operation: "download_zip",
+    });
+    assert.equal(issued.emailSent, true);
+    assert.equal(state.sentMails.at(-1).purpose, "VaultKeyPairVerificationCode");
+    assert.match(state.sentMails.at(-1).subjectDataContext.ActionShort, /Public & Private Key ZIP/);
+    const emailedCode = state.sentMails.at(-1).bodyDataContext.VerificationCode;
+    assert.match(emailedCode, /^\d{6}$/);
+
+    // Wrong code fails, wrong operation fails, valid code consumes atomically once
+    await assert.rejects(
+      () => keyCodesMod.verifyAndConsumeKeyVerificationCode(ctxAlice, aliceUser, {
+        codeIdRaw: issued.codeId,
+        verificationCodeRaw: "000000",
+        keyPairId: "kp-1",
+        operation: "download_zip",
+      }),
+      (e) => e.code === "VAULT_KEY_CODE_INVALID"
+    );
+    await assert.rejects(
+      () => keyCodesMod.verifyAndConsumeKeyVerificationCode(ctxAlice, aliceUser, {
+        codeIdRaw: issued.codeId,
+        verificationCodeRaw: emailedCode,
+        keyPairId: "kp-1",
+        operation: "send_zip_email",
+        recipientEmail: "bob@example.com",
+      }),
+      (e) => e.code === "VAULT_KEY_CODE_INVALID"
+    );
+    await keyCodesMod.verifyAndConsumeKeyVerificationCode(ctxAlice, aliceUser, {
+      codeIdRaw: issued.codeId,
+      verificationCodeRaw: emailedCode,
+      keyPairId: "kp-1",
+      operation: "download_zip",
+    });
+    await assert.rejects(
+      () => keyCodesMod.verifyAndConsumeKeyVerificationCode(ctxAlice, aliceUser, {
+        codeIdRaw: issued.codeId,
+        verificationCodeRaw: emailedCode,
+        keyPairId: "kp-1",
+        operation: "download_zip",
+      }),
+      (e) => e.code === "VAULT_KEY_CODE_INVALID"
+    );
+
+    // Keypair ZIP chunk sealing & opening via KEYSHARE domain separator
+    const fakeZip = zipMod.createZip([
+      { name: "vault-pqc.pub.json", data: '{"pub":true}' },
+      { name: "vault-pqc.key.json", data: '{"sec":true}' },
+    ]);
+    const sealed = await shareMod.sealKeypairZipPayload(fakeZip, {
+      shareId: "share-kp-1",
+      ownerUserId: "alice-1",
+      recipientEmail: "bob@example.com",
+      masterKekBase64: state.secrets.VAULT_KEY_ENCRYPTION_MASTER_KEY,
+    });
+    const openedZip = await shareMod.openKeypairShareChunks(
+      {
+        shareId: "share-kp-1",
+        ownerUserId: "alice-1",
+        recipientEmail: "bob@example.com",
+        wrappedDek: sealed.wrappedDek,
+        dekIv: sealed.dekIv,
+        kekId: sealed.kekId,
+        payloadSha256: sealed.payloadSha256,
+        chunkCount: sealed.chunkCount,
+        masterKekBase64: state.secrets.VAULT_KEY_ENCRYPTION_MASTER_KEY,
+      },
+      sealed.chunks
+    );
+    assert.deepEqual(Buffer.from(openedZip), Buffer.from(fakeZip));
   });
 });

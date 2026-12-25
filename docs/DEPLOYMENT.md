@@ -5,7 +5,7 @@
 > **Warning — Blocks Release Branch Mapping**
 >
 > Only branch **`mr-vault`** contains the SELISE Blocks application code.
-> However, the linked Blocks Release repository `srijonchakraborty/myvault-tool` (`repoId: 58d0364d-d50e-4467-954b-641866490ec3`) is currently configured on branch **`dev`** (matching the `dev` environment of project `D3624fe80c197453893d2dbc478e8e76d`).
+> However, the linked Blocks Release repository `<GITHUB_OWNER>/<REPO>` (`repoId: 58d0364d-d50e-4467-954b-641866490ec3`) is currently configured on branch **`dev`** (matching the `dev` environment of project `D3624fe80c197453893d2dbc478e8e76d`).
 >
 > Blocks Release enforces a `branch_environment_mismatch` guard: `dev` deploys from branch `dev`, `stg` from `stg`, and `prod` from `main`.
 >
@@ -65,22 +65,19 @@ blocks secrets set VAULT_MFA_GRANT_SECRET --value-file "$tmpMfa" --description "
 Remove-Item -LiteralPath "$tmpKek", "$tmpMfa" -Force
 ```
 
-## Step 4 — Provision Magic-Link Email Template (`VaultMagicShareLink`)
+## Step 4 — Provision Email Templates (`VaultCustomLinkShare`, `VaultKeyPairVerificationCode`, `VaultKeyPairEmailShare`, `VaultMagicShareLink`)
 
-Create the `VaultMagicShareLink` template on the `Default` mail configuration (`ee01ceae-6332-4e83-b5f3-92a5abd9b326`, `en-US`):
+Create or update the custom mail templates on the `Default` mail configuration (`ee01ceae-6332-4e83-b5f3-92a5abd9b326`, `en-US`) using [blocks/mail/templates.mr-vault.json](../blocks/mail/templates.mr-vault.json):
 
 ```powershell
-blocks mail template save `
-  --name VaultMagicShareLink `
-  --configuration-id ee01ceae-6332-4e83-b5f3-92a5abd9b326 `
-  --language en-US `
-  --subject "{{SenderName}} shared encrypted Vault data: {{ResourceLabel}}" `
-  --template-body "<html...>" `
-  --dry-run --json
+# Preview each template first (--dry-run --json), then confirm with --yes --json:
+blocks mail template save --name VaultCustomLinkShare --configuration-id ee01ceae-6332-4e83-b5f3-92a5abd9b326 --language en-US --subject "..." --template-body "<html...>" --dry-run --json
+blocks mail template save --name VaultKeyPairVerificationCode --configuration-id ee01ceae-6332-4e83-b5f3-92a5abd9b326 --language en-US --subject "..." --template-body "<html...>" --dry-run --json
+blocks mail template save --name VaultKeyPairEmailShare --configuration-id ee01ceae-6332-4e83-b5f3-92a5abd9b326 --language en-US --subject "..." --template-body "<html...>" --dry-run --json
 ```
 
-Confirm `--dry-run`, then re-run with `--yes --json`. Verify with `blocks mail template list --json`.
-End users sending magic-link emails must hold the `clouduser` role (`blocks-logic::mail::manage`).
+Verify with `blocks mail template list --json`.
+End users sending magic-link or verification emails must hold a role permitting Blocks Mail sending (`blocks-logic::mail::manage` / `send-any`).
 
 ## Step 5 — Push Data Gateway Schemas & Owner-Only RLS Rules
 

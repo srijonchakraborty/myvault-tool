@@ -301,6 +301,16 @@ export async function listAssignableOrgRoles(): Promise<Array<{ name: string; sl
   }
 }
 
+const ALLOWED_ORG_ROLE_SLUGS = new Set(["vault-org-admin", "vault-member", "vault-viewer"]);
+
+function sanitizeOrgRolesInput(roles: string[]): string[] {
+  const clean = roles.map((r) => r.trim()).filter((r) => ALLOWED_ORG_ROLE_SLUGS.has(r));
+  if (clean.length === 0) {
+    throw new Error("Role must be one of vault-org-admin, vault-member, or vault-viewer.");
+  }
+  return clean;
+}
+
 export async function inviteOrgUser(params: {
   email: string;
   firstName?: string;
@@ -308,13 +318,14 @@ export async function inviteOrgUser(params: {
   organizationId?: string;
   roles: string[];
 }): Promise<Record<string, unknown>> {
+  const roles = sanitizeOrgRolesInput(params.roles);
   return (await blocksClient.iam.users.create({
     email: params.email,
     userName: params.email,
     firstName: params.firstName || undefined,
     lastName: params.lastName || undefined,
     organizationId: params.organizationId || undefined,
-    roles: params.roles,
+    roles,
   })) as Record<string, unknown>;
 }
 
@@ -323,10 +334,11 @@ export async function updateOrgUserRoles(params: {
   organizationId?: string;
   roles: string[];
 }): Promise<Record<string, unknown>> {
+  const roles = sanitizeOrgRolesInput(params.roles);
   return (await blocksClient.iam.users.updateAccess({
     userId: params.userId,
     organizationId: params.organizationId || undefined,
-    roles: params.roles,
+    roles,
   })) as Record<string, unknown>;
 }
 

@@ -23,6 +23,7 @@ import {
   sanitizeFileName,
   sanitizeMimeType,
   toStoredVaultFileName,
+  validateBase64InputSize,
   validateEncryptionPassword,
   validateLabel,
   validateResourceId,
@@ -32,6 +33,10 @@ const encoder = new TextEncoder();
 
 export default async function (rawInput: unknown, ctx: FnContext) {
   const user = requireUser(ctx);
+  const rateCount = await ctx.cache.increment(`encrypt:${user.userId}`, 1, 60);
+  if (rateCount > 40) {
+    ctx.throwError(429, "VAULT_ENCRYPT_RATE_LIMITED", "Too many encryption requests. Wait a minute.");
+  }
   const input = asInputObject(rawInput);
   const callerOrg = normalizeOrgId(user.organizationId);
   const requestedTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
@@ -90,6 +95,7 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     let originalFileName = "";
     let fileBytes: Uint8Array<ArrayBuffer>;
     try {
+      validateBase64InputSize(input.fileBase64, MAX_FILE_BYTES + 4096, "fileBase64");
       originalFileName = sanitizeFileName(input.fileName);
       fileBytes = fromBase64(input.fileBase64);
     } catch (err) {
@@ -207,6 +213,9 @@ export default async function (rawInput: unknown, ctx: FnContext) {
   const plaintext = typeof input.plaintext === "string" ? input.plaintext : "";
   if (!plaintext) {
     ctx.throwError(400, "VAULT_INPUT_REQUIRED", "Enter text to encrypt or choose a file.");
+  }
+  if (plaintext.length > MAX_TEXT_BYTES * 4) {
+    ctx.throwError(413, "VAULT_TEXT_TOO_LARGE", `Text exceeds ${MAX_TEXT_BYTES / 1024} KiB limit.`);
   }
   const plainBytes = toBytes(encoder.encode(plaintext));
   if (plainBytes.byteLength > MAX_TEXT_BYTES) {

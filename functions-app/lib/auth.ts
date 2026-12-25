@@ -2,6 +2,7 @@
 import { fromBase64, zeroize } from "./crypto.js";
 
 export const SECRET_MASTER_KEK = "VAULT_KEY_ENCRYPTION_MASTER_KEY";
+export const SECRET_MASTER_KEK_V2 = "VAULT_KEY_ENCRYPTION_MASTER_KEY_V2";
 export const SECRET_MFA_GRANT = "VAULT_MFA_GRANT_SECRET";
 
 export interface AuthenticatedUser {
@@ -71,6 +72,37 @@ export async function getRequiredSecretBytes(ctx: FnContext, name: string, expec
     );
   }
   return bytes;
+}
+
+export async function getMasterKekForVersion(ctx: FnContext, kekId = "v1"): Promise<Uint8Array<ArrayBuffer>> {
+  const normalized = typeof kekId === "string" && kekId.trim() ? kekId.trim().toLowerCase() : "v1";
+  if (normalized === "v2") {
+    return getRequiredSecretBytes(ctx, SECRET_MASTER_KEK_V2, 32);
+  }
+  return getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
+}
+
+export async function sendTemplateMail(
+  ctx: FnContext,
+  request: {
+    to: string[];
+    purpose: string;
+    language: string;
+    subjectDataContext?: Record<string, string>;
+    bodyDataContext?: Record<string, string>;
+  }
+): Promise<unknown> {
+  try {
+    return await ctx.blocks.mail.send(request);
+  } catch (err) {
+    const mailApi = ctx.blocks.mail as unknown as {
+      sendToAny?: (req: typeof request & { isTestMail?: boolean }) => Promise<unknown>;
+    };
+    if (typeof mailApi.sendToAny === "function") {
+      return mailApi.sendToAny(request);
+    }
+    throw err;
+  }
 }
 
 export function asInputObject(input: unknown): Record<string, unknown> {

@@ -1,8 +1,15 @@
 import { writeAuditEvent } from "@lib/audit";
 import { type AuthenticatedUser, asInputObject, requireUser, resolveAction } from "@lib/auth";
-import { validateRecipientEmail } from "@lib/share";
-import { extractCreatedId, extractItemId, extractItems, syncTeamDirectoryAccess } from "@lib/storage";
+import { SHARE_CHUNKS_COLLECTION, SHARE_LINKS_COLLECTION, validateRecipientEmail } from "@lib/share";
 import {
+  extractCreatedId,
+  extractItemId,
+  listAllCollectionItems,
+  revokeTeamDirectoryMemberAccess,
+  syncTeamDirectoryAccess,
+} from "@lib/storage";
+import {
+  TEAMS_DB_COLLECTION,
   type TeamRole,
   type VaultTeamMemberSummary,
   createTeamWithOwner,
@@ -11,6 +18,7 @@ import {
   normalizeOrgId,
   parseMemberIds,
   requireTeamMembership,
+  upsertTeamMirror,
   validateTeamDescription,
   validateTeamRoleInput,
   validateTeamSlug,
@@ -18,6 +26,29 @@ import {
 import { validateLabel, validateResourceId } from "@lib/validation";
 
 const TEAM_MEMBERS_DB_COLLECTION = "mr_vault_team_members";
+
+function hasOrgMembership(userRec: Record<string, unknown>, orgId: string): boolean {
+  const rolesRaw = userRec.roles;
+  if (rolesRaw && typeof rolesRaw === "object" && !Array.isArray(rolesRaw)) {
+    const rolesObj = rolesRaw as Record<string, unknown>;
+    const list = rolesObj[orgId];
+    return Array.isArray(list) && list.length > 0;
+  }
+  if (Array.isArray(userRec.organizations)) {
+    return userRec.organizations.some((org) => {
+      if (typeof org === "string") return org === orgId;
+      if (org && typeof org === "object") {
+        const rec = org as Record<string, unknown>;
+        return rec.itemId === orgId || rec.organizationId === orgId || rec.id === orgId;
+      }
+      return false;
+    });
+  }
+  if (typeof userRec.organizationId === "string" && userRec.organizationId.trim()) {
+    return userRec.organizationId.trim() === orgId;
+  }
+  return orgId === "default";
+}
 
 function pickUserDisplayName(rec: Record<string, unknown>, fallbackEmail: string): string {
   const full = [rec.firstName, rec.lastName]
@@ -35,7 +66,8 @@ function pickUserDisplayName(rec: Record<string, unknown>, fallbackEmail: string
 
 async function resolveTargetUserByEmailOrId(
   ctx: FnContext,
-  input: Record<string, unknown>
+  input: Record<string, unknown>,
+  requiredOrgId: string
 ): Promise<{ userId: string; email: string; displayName: string }> {
   const rawEmail = typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
   const rawUserId = typeof input.userId === "string" ? input.userId.trim() : "";
@@ -47,6 +79,7 @@ async function resolveTargetUserByEmailOrId(
   let targetUserId = rawUserId;
   let resolvedEmail = rawEmail;
   let displayName = rawEmail || "Member";
+  let lookedUpUserRec: Record<string, unknown> | null = null;
 
   if (rawEmail) {
     try {
@@ -72,6 +105,7 @@ async function resolveTargetUserByEmailOrId(
       const userRaw = (await ctx.blocks.iam.users.get(targetUserId)) as Record<string, unknown>;
       const userRec =
         userRaw.data && typeof userRaw.data === "object" ? (userRaw.data as Record<string, unknown>) : userRaw;
+      lookedUpUserRec = userRec;
       if (typeof userRec.itemId === "string" && userRec.itemId) {
         targetUserId = userRec.itemId;
       }
@@ -88,6 +122,7 @@ async function resolveTargetUserByEmailOrId(
       const rows = Array.isArray(listRaw.data) ? (listRaw.data as Record<string, unknown>[]) : [];
       const exact = rows.find((r) => String(r.email || "").trim().toLowerCase() === resolvedEmail);
       if (exact) {
+        lookedUpUserRec = exact;
         targetUserId = String(exact.itemId || exact.userId || "").trim();
         displayName = pickUserDisplayName(exact, resolvedEmail);
       }
@@ -112,6 +147,15 @@ async function resolveTargetUserByEmailOrId(
     );
   }
 
+  if (lookedUpUserRec && !hasOrgMembership(lookedUpUserRec, requiredOrgId)) {
+    ctx.throwError(
+      403,
+      "VAULT_ORG_MISMATCH",
+      `User ${resolvedEmail || targetUserId} does not belong to organization ${requiredOrgId}.`,
+      "Add the user to this Blocks organization before adding them to a team here."
+    );
+  }
+
   return {
     userId: targetUserId,
     email: resolvedEmail,
@@ -124,19 +168,26 @@ async function listRosterForTeam(
   teamId: string,
   orgId: string
 ): Promise<VaultTeamMemberSummary[]> {
-  const [gwRes, dbRows] = await Promise.all([
-    ctx.blocks.data.collection<Record<string, unknown>>("VaultTeamMember").list({
-      pageNo: 1,
-      pageSize: 100,
-      fields: ["teamId", "teamName", "orgId", "userId", "email", "displayName", "role", "status", "addedByUserId", "joinedAt"],
-    }),
+  const [gwRows, dbRows] = await Promise.all([
+    listAllCollectionItems(ctx, "VaultTeamMember", [
+      "teamId",
+      "teamName",
+      "orgId",
+      "userId",
+      "email",
+      "displayName",
+      "role",
+      "status",
+      "addedByUserId",
+      "joinedAt",
+    ]),
     ctx.db
       .collection(TEAM_MEMBERS_DB_COLLECTION)
       .find({ teamId: ctx.db.safe(teamId), orgId: ctx.db.safe(orgId), status: "active" }),
   ]);
 
   const byUserId = new Map<string, VaultTeamMemberSummary>();
-  for (const row of extractItems(gwRes, "VaultTeamMember")) {
+  for (const row of gwRows) {
     if (String(row.teamId || "") !== teamId) continue;
     if (String(row.status || "active") !== "active") continue;
     const mapped = mapTeamMemberRecord(row);
@@ -204,15 +255,11 @@ async function handleAddMember(ctx: FnContext, user: AuthenticatedUser, input: R
     ctx.throwError(400, "VAULT_TEAM_ROLE_INVALID", err instanceof Error ? err.message : "Invalid team role.");
   }
 
-  const target = await resolveTargetUserByEmailOrId(ctx, input);
+  const target = await resolveTargetUserByEmailOrId(ctx, input, team.orgId);
   const nowIso = new Date().toISOString();
   const membersCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultTeamMember");
-  const existingRes = await membersCol.list({
-    pageNo: 1,
-    pageSize: 100,
-    fields: ["teamId", "userId", "status"],
-  });
-  const existing = extractItems(existingRes, "VaultTeamMember").find(
+  const existingRows = await listAllCollectionItems(ctx, "VaultTeamMember", ["teamId", "userId", "status"]);
+  const existing = existingRows.find(
     (m) => String(m.teamId || "") === team.id && String(m.userId || "") === target.userId
   );
 
@@ -245,6 +292,7 @@ async function handleAddMember(ctx: FnContext, user: AuthenticatedUser, input: R
   await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").update(team.id, {
     memberUserIds: updatedMemberIds,
   });
+  await upsertTeamMirror(ctx, { ...team, memberUserIds: updatedMemberIds });
 
   await upsertMemberMirror(ctx, {
     gwMemberId: memberId,
@@ -370,9 +418,28 @@ async function handleRemoveMember(ctx: FnContext, user: AuthenticatedUser, input
   });
 
   const nextMemberIds = parseMemberIds(team.memberUserIds).filter((id) => id !== targetUserId);
-  await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").update(team.id, {
-    memberUserIds: nextMemberIds,
+  try {
+    await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").update(team.id, {
+      memberUserIds: nextMemberIds,
+    });
+  } catch {
+    // Non-owner self-leave keeps authoritative state in mr_vault_teams below.
+  }
+  await upsertTeamMirror(ctx, { ...team, memberUserIds: nextMemberIds });
+  await revokeTeamDirectoryMemberAccess(ctx, team.id, [targetUserId]);
+
+  const now = Date.now();
+  const teamShareDocs = await ctx.db.collection(SHARE_LINKS_COLLECTION).find({
+    teamId: ctx.db.safe(team.id),
+    ownerUserId: ctx.db.safe(targetUserId),
+    revokedAt: null,
   });
+  for (const sDoc of teamShareDocs) {
+    const sid = String(sDoc.shareId || "");
+    if (!sid) continue;
+    await ctx.db.collection(SHARE_LINKS_COLLECTION).updateOne({ shareId: ctx.db.safe(sid) }, { $set: { revokedAt: now } });
+    await ctx.db.collection(SHARE_CHUNKS_COLLECTION).deleteMany({ shareId: ctx.db.safe(sid) });
+  }
 
   await writeAuditEvent(ctx, {
     action: "team_member_remove",
@@ -459,6 +526,7 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       return { team };
     }
     await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").update(team.id, patch);
+    await upsertTeamMirror(ctx, { ...team, ...patch });
     await writeAuditEvent(ctx, {
       action: "team_update",
       outcome: "success",
@@ -476,6 +544,22 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     const teamId = validateResourceId(input.teamId, "team ID");
     const team = await requireTeamMembership(ctx, user, teamId, "owner");
     await ctx.blocks.data.collection<Record<string, unknown>>("VaultTeam").update(team.id, { status: "archived" });
+    await ctx.db.collection(TEAMS_DB_COLLECTION).updateOne(
+      { teamId: ctx.db.safe(team.id) },
+      { $set: { status: "archived" } }
+    );
+    await revokeTeamDirectoryMemberAccess(ctx, team.id);
+    const now = Date.now();
+    const activeTeamShares = await ctx.db.collection(SHARE_LINKS_COLLECTION).find({
+      teamId: ctx.db.safe(team.id),
+      revokedAt: null,
+    });
+    for (const sDoc of activeTeamShares) {
+      const sid = String(sDoc.shareId || "");
+      if (!sid) continue;
+      await ctx.db.collection(SHARE_LINKS_COLLECTION).updateOne({ shareId: ctx.db.safe(sid) }, { $set: { revokedAt: now } });
+      await ctx.db.collection(SHARE_CHUNKS_COLLECTION).deleteMany({ shareId: ctx.db.safe(sid) });
+    }
     await writeAuditEvent(ctx, {
       action: "team_archive",
       outcome: "success",
@@ -510,27 +594,29 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         search: search || undefined,
       })) as Record<string, unknown>;
       const rows = Array.isArray(listRaw.data) ? (listRaw.data as Record<string, unknown>[]) : [];
-      const users = rows.map((u) => {
-        const email = String(u.email || "");
-        const rolesObj = u.roles && typeof u.roles === "object" && !Array.isArray(u.roles)
-          ? (u.roles as Record<string, unknown>)
-          : undefined;
-        const orgRoles = rolesObj
-          ? Array.isArray(rolesObj[orgId])
-            ? (rolesObj[orgId] as string[])
-            : []
-          : Array.isArray(u.roles)
-            ? (u.roles as string[])
-            : [];
-        return {
-          userId: String(u.itemId || u.userId || ""),
-          email,
-          displayName: pickUserDisplayName(u, email),
-          active: Boolean(u.active),
-          accountState: String(u.accountState || ""),
-          roles: orgRoles,
-        };
-      });
+      const users = rows
+        .filter((u) => hasOrgMembership(u, orgId))
+        .map((u) => {
+          const email = String(u.email || "");
+          const rolesObj = u.roles && typeof u.roles === "object" && !Array.isArray(u.roles)
+            ? (u.roles as Record<string, unknown>)
+            : undefined;
+          const orgRoles = rolesObj
+            ? Array.isArray(rolesObj[orgId])
+              ? (rolesObj[orgId] as string[])
+              : []
+            : Array.isArray(u.roles)
+              ? (u.roles as string[])
+              : [];
+          return {
+            userId: String(u.itemId || u.userId || ""),
+            email,
+            displayName: pickUserDisplayName(u, email),
+            active: Boolean(u.active),
+            accountState: String(u.accountState || ""),
+            roles: orgRoles,
+          };
+        });
       return { orgId, users, available: true };
     } catch {
       return { orgId, users: [], available: false };

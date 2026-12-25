@@ -230,6 +230,9 @@ export class ServerVaultDb {
     const tmpDir = fs.mkdtempSync(path.join(path.dirname(this.dbPath), ".vault-export-"));
     const tmpFile = path.join(tmpDir, "export.db");
     try {
+      if (!/^[\w:\\/. -]+$/.test(tmpFile) || tmpFile.includes("'")) {
+        throw new Error("Invalid temporary export path.");
+      }
       const escaped = tmpFile.replace(/'/g, "''");
       this.db.exec(`VACUUM INTO '${escaped}'`);
       return fs.readFileSync(tmpFile);

@@ -88,7 +88,7 @@ flowchart TD
   Seal["Generate 32 B DEK\nEncrypt SK with DEK + Wrap DEK with\nHKDF-SHA256(VAULT_KEY_ENCRYPTION_MASTER_KEY)"]
   GwPub["Store Public Key Metadata\nData Gateway: VaultKeyPair (no SK)"]
   DbEnv["Store Sealed Envelope\nFunction DB: mr_vault_key_envelopes"]
-  Export["Export .zip (Owner + MFA Step-Up)\n-> vault-pqc.pub.json + vault-pqc.key.json"]
+  Export["Download .zip (Code) or Send Keypair (Email)\n1. Email 6-digit code (VaultKeyPairVerificationCode)\n2. Verify code + MFA Step-Up -> Download or Email ZIP"]
 
   Req --> GenOrImport
   GenOrImport -->|"Generate"| XWing --> PassCheck
@@ -97,7 +97,7 @@ flowchart TD
   PassCheck -->|"No"| Seal
   Seal --> GwPub
   Seal --> DbEnv
-  DbEnv -->|"Single-use stepUpToken"| Export
+  DbEnv -->|"Single-use 6-digit code + stepUpToken"| Export
 ```
 
 ---
@@ -156,14 +156,14 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-  S1["Sender (Owner or Team Editor/Owner)\nclicks Share (Email) + completes MFA (share_create)"]
-  S2["vault-share seals VLTQ payload in 384 KiB chunks\nunder VAULT_KEY_ENCRYPTION_MASTER_KEY"]
+  S1["Sender (Owner or Team Editor/Owner)\nclicks Share (Email) + completes MFA (share_create)\nor Send Keypair (Email) after 6-digit email code + MFA"]
+  S2["vault-share / vault-keys seals VLTQ or Keypair ZIP payload\nin 384 KiB chunks under VAULT_KEY_ENCRYPTION_MASTER_KEY"]
   S3["Persist VaultShareLink (Gateway metadata)\n+ mr_vault_share_links + mr_vault_share_chunks"]
   S4["Sign HMAC magicToken bound to\n(shareId, recipientEmail, ownerUserId, expiresAt)"]
-  S5["Dispatch VaultMagicShareLink via Blocks Mail\n(or surface one-time magicLink fallback if emailSent=false)"]
+  S5["Dispatch VaultCustomLinkShare, VaultMagicShareLink,\nor VaultKeyPairEmailShare via Blocks Mail"]
   R1["Recipient opens /share#&lt;token&gt;\nToken preserved in sessionStorage across OIDC login"]
   R2["vault-share inspect verifies exact recipient email\n& displays safe non-secret preview"]
-  R3["Recipient completes MFA step-up (share_claim)\n-> atomic usesCount &lt; maxUses + SHA-256 verify -> VLTQ payload"]
+  R3["Recipient completes MFA step-up (share_claim)\n-> atomic usesCount &lt; maxUses + SHA-256 verify -> VLTQ payload or Keypair ZIP"]
 
   S1 --> S2 --> S3 --> S4 --> S5 --> R1 --> R2 --> R3
 ```

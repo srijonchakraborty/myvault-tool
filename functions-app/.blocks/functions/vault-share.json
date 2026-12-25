@@ -10,6 +10,7 @@
     { "method": "POST", "path": "/vault/share/claim" },
     { "method": "POST", "path": "/vault/share/revoke" }
   ],
+  "rateLimitPerMinute": 20,
   "bodyLimitBytes": 10485760,
   "tags": ["vault", "share", "mail", "mfa"]
 }
