@@ -187,4 +187,59 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
       client.clearInMemoryTokens();
     }
   });
+
+  it("handles multi-org helpers (fetchMyOrganizations, switchActiveOrganization) and vault teams API calls", async () => {
+    const { auth, api: apiMod, client } = blocksBundle;
+    const api = apiMod.createVaultFunctionsApi();
+    client.setInMemoryTokens({ accessToken: "acc-org-default", expiresInSeconds: 300 });
+    let activeOrg = "default";
+
+    mockFetchHandler = async (input) => {
+      const s = typeof input === "string" ? input : input?.url || String(input);
+      if (s.includes("/iam/v4/iam/organizations/my")) {
+        return new Response(
+          JSON.stringify({ organizations: [{ itemId: "org-1", name: "Acme Security", isEnabled: true }] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.includes("/iam/v4/auth/switch-org")) {
+        activeOrg = "org-1";
+        return new Response(
+          JSON.stringify({ access_token: "acc-org-1", refresh_token: "ref-org-1", expires_in: 600 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.includes("/iam/v4/iam/me")) {
+        return new Response(
+          JSON.stringify({ data: { itemId: "u-99", email: "srijon@example.com", organizationId: activeOrg } }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.includes("vault/teams/list")) {
+        return new Response(JSON.stringify({ orgId: activeOrg, teams: [{ id: "t-1", name: "SecOps", myRole: "owner" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    try {
+      const orgs = await auth.fetchMyOrganizations();
+      assert.equal(orgs.some((o) => o.id === "default"), true);
+      assert.equal(orgs.some((o) => o.id === "org-1" && o.name === "Acme Security"), true);
+
+      const switched = await auth.switchActiveOrganization("org-1");
+      assert.ok(switched);
+      assert.equal(switched.organizationId, "org-1");
+      assert.equal(client.getInMemoryAccessToken(), "acc-org-1");
+
+      const teamsRes = await api.listTeams();
+      assert.equal(teamsRes.orgId, "org-1");
+      assert.equal(teamsRes.teams[0].name, "SecOps");
+    } finally {
+      mockFetchHandler = null;
+      client.clearInMemoryTokens();
+    }
+  });
 });

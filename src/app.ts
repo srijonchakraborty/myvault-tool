@@ -1,6 +1,7 @@
 // Thin zero-crypto Mr. Vault browser client wired exclusively to @seliseblocks/client.
 // All encryption, decryption, salt generation, PQC keypair operations, envelope sealing,
 // private file downloads, and MFA step-up verification execute on SELISE Blocks Functions.
+import { PROCESS_FLOW_CARDS, ROLE_CAPABILITY_ROWS } from "./features/guide-content.js";
 import {
   createVaultFunctionsApi,
   type AuditLogItem,
@@ -9,15 +10,30 @@ import {
   type MfaPurpose,
   type ShareInspectResult,
   type ShareLinkSummary,
+  type TeamDirectoryUser,
+  type TeamRole,
   type VaultFileSummary,
+  type VaultTeamMemberSummary,
+  type VaultTeamSummary,
 } from "./lib/blocks/api.js";
 import {
   completeHostedLoginCallback,
+  createTenantOrganization,
+  fetchMyOrganizations,
+  fetchOrganizationPolicy,
+  inviteOrgUser,
   isOidcCallbackUrl,
   isOidcConfigured,
+  listAssignableOrgRoles,
+  listTenantOrganizations,
   resolveCurrentSession,
+  revokeOrgUserMembership,
   signOut,
   startHostedLogin,
+  switchActiveOrganization,
+  updateOrgUserRoles,
+  type OrganizationSummary,
+  type SessionUser,
 } from "./lib/blocks/auth.js";
 import { blocksClient } from "./lib/blocks/client.js";
 
@@ -32,6 +48,8 @@ const appView = $("app-view");
 const ssoLoginBtn = $<HTMLButtonElement>("sso-login-btn");
 const loginStatus = $("login-status");
 const signedInUser = $("signed-in-user");
+const orgSwitcher = $<HTMLSelectElement>("org-switcher");
+const activeOrgPill = $("active-org-pill");
 const logoutBtn = $<HTMLButtonElement>("logout-btn");
 
 // Tabs
@@ -39,6 +57,14 @@ const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[rol
 const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[role="tabpanel"]'));
 const keysTabCount = $("keys-tab-count");
 const storageTabCount = $("storage-tab-count");
+const teamsTabCount = $("teams-tab-count");
+
+// Workspace Scope & Team Filters
+const vaultScopeSelect = $<HTMLSelectElement>("vault-scope-select");
+const keysTeamSelect = $<HTMLSelectElement>("keys-team-select");
+const storageTeamFilter = $<HTMLSelectElement>("storage-team-filter");
+const filesUploadTeam = $<HTMLSelectElement>("files-upload-team");
+const auditTeamFilter = $<HTMLSelectElement>("audit-team-filter");
 
 // Encrypt / Decrypt controls
 const passwordInput = $<HTMLInputElement>("password");
@@ -131,6 +157,49 @@ const auditRefreshBtn = $<HTMLButtonElement>("audit-refresh-btn");
 const auditStatus = $("audit-status");
 const auditTbody = $<HTMLTableSectionElement>("audit-tbody");
 
+// Organizations & Teams controls
+const orgCurrentLabel = $("org-current-label");
+const orgMyRoles = $("org-my-roles");
+const orgPolicySummary = $("org-policy-summary");
+const orgsRefreshBtn = $<HTMLButtonElement>("orgs-refresh-btn");
+const orgsStatus = $("orgs-status");
+const orgCreateForm = $<HTMLFormElement>("org-create-form");
+const orgNameInput = $<HTMLInputElement>("org-name-input");
+const orgDescInput = $<HTMLInputElement>("org-desc-input");
+const orgCreateBtn = $<HTMLButtonElement>("org-create-btn");
+const orgsList = $<HTMLUListElement>("orgs-list");
+const orgInviteForm = $<HTMLFormElement>("org-invite-form");
+const orgInviteEmail = $<HTMLInputElement>("org-invite-email");
+const orgInviteRole = $<HTMLSelectElement>("org-invite-role");
+const orgInviteFirst = $<HTMLInputElement>("org-invite-first");
+const orgInviteLast = $<HTMLInputElement>("org-invite-last");
+const orgInviteBtn = $<HTMLButtonElement>("org-invite-btn");
+const orgUsersList = $<HTMLUListElement>("org-users-list");
+
+const teamCreateForm = $<HTMLFormElement>("team-create-form");
+const teamNameInput = $<HTMLInputElement>("team-name-input");
+const teamVisibilitySelect = $<HTMLSelectElement>("team-visibility-select");
+const teamDescInput = $<HTMLInputElement>("team-desc-input");
+const teamCreateBtn = $<HTMLButtonElement>("team-create-btn");
+const teamsRefreshBtn = $<HTMLButtonElement>("teams-refresh-btn");
+const teamsStatus = $("teams-status");
+const teamsList = $<HTMLUListElement>("teams-list");
+const teamDetailBox = $("team-detail-box");
+const teamDetailTitle = $("team-detail-title");
+const teamDetailMeta = $("team-detail-meta");
+const teamArchiveBtn = $<HTMLButtonElement>("team-archive-btn");
+const teamAddMemberForm = $<HTMLFormElement>("team-add-member-form");
+const teamMemberEmail = $<HTMLInputElement>("team-member-email");
+const teamMemberRole = $<HTMLSelectElement>("team-member-role");
+const teamAddMemberBtn = $<HTMLButtonElement>("team-add-member-btn");
+const orgDirectoryDatalist = $<HTMLDataListElement>("org-directory-datalist");
+const teamDetailStatus = $("team-detail-status");
+const teamMembersList = $<HTMLUListElement>("team-members-list");
+
+// User Guide controls
+const guideFlowsContainer = $("guide-flows-container");
+const guideRolesTbody = $<HTMLTableSectionElement>("guide-roles-tbody");
+
 // MFA Step-Up Modal
 const mfaModal = document.getElementById("mfa-modal") as HTMLDialogElement;
 const mfaModalDesc = $("mfa-modal-desc");
@@ -145,6 +214,9 @@ let loadedExternalPubJson = "";
 let loadedExternalKeyJson = "";
 let selectedDecryptTarget: { type: "entry" | "file"; id: string; label: string } | null = null;
 let cachedKeys: KeyPairSummary[] = [];
+let cachedTeams: VaultTeamSummary[] = [];
+let currentSession: SessionUser | null = null;
+let selectedTeamId = "";
 let cachedEntriesCount = 0;
 let cachedFilesCount = 0;
 
@@ -331,13 +403,26 @@ function renderKeySelect(items: KeyPairSummary[]): void {
   for (const kp of items) {
     const opt = document.createElement("option");
     opt.value = kp.id;
+    const scopeTag = kp.teamName ? ` [${kp.teamName}]` : "";
     const tag = kp.status === "revoked" ? " [revoked]" : kp.hasPassphraseLayer ? " [passphrase]" : "";
-    opt.textContent = `${kp.label} (${kp.keyFingerprint.slice(0, 10)}…)${tag}`;
+    opt.textContent = `${kp.label} (${kp.keyFingerprint.slice(0, 10)}…)${scopeTag}${tag}`;
     vaultKeySelect.appendChild(opt);
   }
   if (prev && items.some((k) => k.id === prev)) {
     vaultKeySelect.value = prev;
   }
+}
+
+function appendScopePill(parent: HTMLElement, teamName?: string, role?: string): void {
+  const pill = document.createElement("span");
+  pill.className = "mini-pill";
+  if (teamName) {
+    pill.dataset.tone = "ok";
+    pill.textContent = role ? `Team: ${teamName} (${role})` : `Team: ${teamName}`;
+  } else {
+    pill.textContent = "Personal";
+  }
+  parent.appendChild(pill);
 }
 
 function renderKeysList(items: KeyPairSummary[]): void {
@@ -365,6 +450,7 @@ function renderKeysList(items: KeyPairSummary[]): void {
     statusPill.dataset.tone = kp.status === "active" ? "ok" : "warn";
     statusPill.textContent = kp.status;
     title.appendChild(statusPill);
+    appendScopePill(title, kp.teamName, kp.teamName ? kp.myRole : undefined);
     const sub = document.createElement("time");
     sub.className = "saved-date";
     sub.textContent = `FP ${kp.keyFingerprint.slice(0, 16)}… · ${kp.suite} · ${kp.hasPassphraseLayer ? "Passphrase + KEK" : "Server KEK"}`;
@@ -379,17 +465,20 @@ function renderKeysList(items: KeyPairSummary[]): void {
     pubBtn.textContent = "Public .json";
     pubBtn.onclick = () => downloadBlob(kp.publicKeyJson, `${kp.label.replace(/[^A-Za-z0-9._-]/g, "_")}.pub.json`, "application/json");
 
+    const canAdminKey = !kp.teamId || kp.myRole === "owner";
+
     const expBtn = document.createElement("button");
     expBtn.type = "button";
     expBtn.className = "small";
     expBtn.textContent = "Export .zip (MFA)";
+    expBtn.disabled = !canAdminKey;
     expBtn.onclick = () => void handleExportKey(kp);
 
     const revokeBtn = document.createElement("button");
     revokeBtn.type = "button";
     revokeBtn.className = "danger small";
     revokeBtn.textContent = kp.status === "revoked" ? "Revoked" : "Revoke";
-    revokeBtn.disabled = kp.status === "revoked";
+    revokeBtn.disabled = kp.status === "revoked" || !canAdminKey;
     revokeBtn.onclick = () => void handleRevokeKey(kp);
 
     actions.append(pubBtn, expBtn, revokeBtn);
@@ -455,7 +544,8 @@ function renderFilesList(items: VaultFileSummary[]): void {
     meta.className = "saved-meta";
     const title = document.createElement("span");
     title.className = "saved-label";
-    title.textContent = f.originalFileName;
+    title.textContent = `${f.originalFileName} `;
+    appendScopePill(title, f.teamName, f.teamName ? f.myRole : undefined);
     const sub = document.createElement("time");
     sub.className = "saved-date";
     sub.textContent = `${formatBytes(f.encryptedSizeBytes)} VLTQ · SHA-256 ${f.sha256.slice(0, 12)}… · ${formatDate(f.uploadedAt)}`;
@@ -482,16 +572,21 @@ function renderFilesList(items: VaultFileSummary[]): void {
       passwordInput.focus();
     };
 
+    const canWriteOrShare = !f.teamId || f.myRole === "owner" || f.myRole === "editor";
+    const canDelete = !f.teamId || f.myRole === "owner";
+
     const shareBtn = document.createElement("button");
     shareBtn.type = "button";
     shareBtn.className = "plain small";
     shareBtn.textContent = "Share (Email)";
+    shareBtn.disabled = !canWriteOrShare;
     shareBtn.onclick = () => openShareModal({ resourceType: "file", resourceId: f.id, label: f.originalFileName });
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "danger small";
     delBtn.textContent = "Delete";
+    delBtn.disabled = !canDelete;
     delBtn.onclick = () => void handleDeleteFile(f);
 
     actions.append(dlBtn, decBtnItem, shareBtn, delBtn);
@@ -502,8 +597,9 @@ function renderFilesList(items: VaultFileSummary[]): void {
 
 async function refreshFiles(): Promise<void> {
   try {
-    const res = await api.listFiles(filesSearch.value);
-    if (!filesSearch.value.trim()) {
+    const teamFilter = storageTeamFilter.value;
+    const res = await api.listFiles(filesSearch.value, teamFilter);
+    if (!filesSearch.value.trim() && !teamFilter) {
       cachedFilesCount = res.items.length;
       updateStorageCount();
     }
@@ -559,7 +655,8 @@ function renderEntriesList(items: EntrySummary[]): void {
     meta.className = "saved-meta";
     const title = document.createElement("span");
     title.className = "saved-label";
-    title.textContent = e.label;
+    title.textContent = `${e.label} `;
+    appendScopePill(title, e.teamName, e.teamName ? e.myRole : undefined);
     const sub = document.createElement("time");
     sub.className = "saved-date";
     sub.textContent = `${e.format} · ${formatDate(e.encryptedAt)}`;
@@ -586,16 +683,21 @@ function renderEntriesList(items: EntrySummary[]): void {
       passwordInput.focus();
     };
 
+    const canWriteOrShare = !e.teamId || e.myRole === "owner" || e.myRole === "editor";
+    const canDelete = !e.teamId || e.myRole === "owner";
+
     const shareBtn = document.createElement("button");
     shareBtn.type = "button";
     shareBtn.className = "plain small";
     shareBtn.textContent = "Share (Email)";
+    shareBtn.disabled = !canWriteOrShare;
     shareBtn.onclick = () => openShareModal({ resourceType: "entry", resourceId: e.id, label: e.label });
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "danger small";
     delBtn.textContent = "Delete";
+    delBtn.disabled = !canDelete;
     delBtn.onclick = () => void handleDeleteEntry(e);
 
     actions.append(loadBtn, decEntryBtn, shareBtn, delBtn);
@@ -606,8 +708,9 @@ function renderEntriesList(items: EntrySummary[]): void {
 
 async function refreshEntries(): Promise<void> {
   try {
-    const res = await api.listEntries(entriesSearch.value);
-    if (!entriesSearch.value.trim()) {
+    const teamFilter = storageTeamFilter.value;
+    const res = await api.listEntries(entriesSearch.value, teamFilter);
+    if (!entriesSearch.value.trim() && !teamFilter) {
       cachedEntriesCount = res.items.length;
       updateStorageCount();
     }
@@ -922,7 +1025,7 @@ function renderAudit(items: AuditLogItem[]): void {
       formatDate(item.occurredAt),
       item.action,
       item.outcome,
-      item.resourceType,
+      item.teamName ? `${item.resourceType} [${item.teamName}]` : item.resourceType,
       item.mfaVerified ? "Verified" : "—",
       item.reason || "",
     ];
@@ -945,11 +1048,480 @@ function renderAudit(items: AuditLogItem[]): void {
 
 async function refreshAudit(): Promise<void> {
   try {
-    const res = await api.listAudit();
+    const res = await api.listAudit(auditTeamFilter.value);
     renderAudit(res.items);
     setStatus(auditStatus, `${res.items.length} audit event(s).`, "info");
   } catch (err) {
     setStatus(auditStatus, err instanceof Error ? err.message : "Could not load audit trail.", "error");
+  }
+}
+
+function populateTeamSelect(
+  selectEl: HTMLSelectElement,
+  teams: VaultTeamSummary[],
+  opts: { defaultLabel: string; includePersonalFilter?: boolean; minWriteRole?: boolean }
+): void {
+  const prev = selectEl.value;
+  selectEl.replaceChildren();
+  const baseOpt = document.createElement("option");
+  baseOpt.value = "";
+  baseOpt.textContent = opts.defaultLabel;
+  selectEl.appendChild(baseOpt);
+
+  if (opts.includePersonalFilter) {
+    const pOpt = document.createElement("option");
+    pOpt.value = "__personal__";
+    pOpt.textContent = "Personal Vault only";
+    selectEl.appendChild(pOpt);
+  }
+
+  for (const t of teams) {
+    if (opts.minWriteRole && t.myRole === "viewer") continue;
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = `Team: ${t.name} (${t.myRole})`;
+    selectEl.appendChild(opt);
+  }
+
+  if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) {
+    selectEl.value = prev;
+  }
+}
+
+function renderTeamScopeDropdowns(teams: VaultTeamSummary[]): void {
+  teamsTabCount.textContent = String(teams.length);
+  populateTeamSelect(vaultScopeSelect, teams, {
+    defaultLabel: "Personal Vault (owner-only)",
+    minWriteRole: true,
+  });
+  populateTeamSelect(keysTeamSelect, teams, {
+    defaultLabel: "Personal Keystore (owner-only)",
+    minWriteRole: true,
+  });
+  populateTeamSelect(filesUploadTeam, teams, {
+    defaultLabel: "Upload to Personal Vault",
+    minWriteRole: true,
+  });
+  populateTeamSelect(storageTeamFilter, teams, {
+    defaultLabel: "All personal + team vaults",
+    includePersonalFilter: true,
+  });
+  populateTeamSelect(auditTeamFilter, teams, {
+    defaultLabel: "All org + team events",
+  });
+}
+
+function renderOrgsList(items: OrganizationSummary[], activeOrgId: string): void {
+  orgsList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "Only the active default organization is visible.";
+    orgsList.appendChild(li);
+    return;
+  }
+  for (const org of items) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${org.name} `;
+    if (org.id === activeOrgId) {
+      const pill = document.createElement("span");
+      pill.className = "mini-pill";
+      pill.dataset.tone = "ok";
+      pill.textContent = "active";
+      title.appendChild(pill);
+    }
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${org.id}${org.description ? ` · ${org.description}` : ""}`;
+    meta.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const switchBtn = document.createElement("button");
+    switchBtn.type = "button";
+    switchBtn.className = "plain small";
+    switchBtn.textContent = org.id === activeOrgId ? "Current" : "Switch Workspace";
+    switchBtn.disabled = org.id === activeOrgId;
+    switchBtn.onclick = () => void handleSwitchOrganization(org.id);
+    actions.appendChild(switchBtn);
+
+    li.append(meta, actions);
+    orgsList.appendChild(li);
+  }
+}
+
+function renderOrgDirectoryUsers(users: TeamDirectoryUser[], orgId: string): void {
+  orgUsersList.replaceChildren();
+  orgDirectoryDatalist.replaceChildren();
+  for (const u of users) {
+    if (u.email) {
+      const opt = document.createElement("option");
+      opt.value = u.email;
+      opt.textContent = `${u.displayName} (${u.roles.join(", ") || "member"})`;
+      orgDirectoryDatalist.appendChild(opt);
+    }
+  }
+  if (users.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "User directory unavailable for your current role (assign vault-org-admin to invite or manage org members).";
+    orgUsersList.appendChild(li);
+    return;
+  }
+
+  for (const u of users) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${u.displayName || u.email} `;
+    const statePill = document.createElement("span");
+    statePill.className = "mini-pill";
+    statePill.dataset.tone = u.active ? "ok" : "warn";
+    statePill.textContent = u.accountState || (u.active ? "Active" : "Pending");
+    title.appendChild(statePill);
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${u.email} · Roles: ${u.roles.length > 0 ? u.roles.join(", ") : "none"}`;
+    meta.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const roleSelect = document.createElement("select");
+    roleSelect.className = "member-role-select";
+    for (const slug of ["vault-org-admin", "vault-member", "vault-viewer", "clouduser"]) {
+      const opt = document.createElement("option");
+      opt.value = slug;
+      opt.textContent = slug;
+      roleSelect.appendChild(opt);
+    }
+    if (u.roles[0]) roleSelect.value = u.roles[0];
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "plain small";
+    applyBtn.textContent = "Set Role";
+    applyBtn.onclick = async () => {
+      const nextRole = roleSelect.value;
+      if (!window.confirm(`Assign role "${nextRole}" to ${u.email} in organization "${orgId}"?`)) return;
+      try {
+        await updateOrgUserRoles({
+          userId: u.userId,
+          organizationId: orgId === "default" ? undefined : orgId,
+          roles: [nextRole],
+        });
+        setStatus(orgsStatus, `Updated ${u.email} role to ${nextRole}.`, "success");
+        await refreshOrgsAndUsers();
+      } catch (err) {
+        setStatus(orgsStatus, err instanceof Error ? err.message : "Could not update user role.", "error");
+      }
+    };
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "danger small";
+    removeBtn.textContent = "Remove";
+    removeBtn.disabled = orgId === "default" || u.userId === currentSession?.userId;
+    removeBtn.onclick = async () => {
+      if (!window.confirm(`Remove ${u.email} from organization "${orgId}"?`)) return;
+      try {
+        await revokeOrgUserMembership({ userId: u.userId, organizationId: orgId });
+        setStatus(orgsStatus, `Removed ${u.email} from ${orgId}.`, "warning");
+        await refreshOrgsAndUsers();
+      } catch (err) {
+        setStatus(orgsStatus, err instanceof Error ? err.message : "Could not remove user from org.", "error");
+      }
+    };
+
+    actions.append(roleSelect, applyBtn, removeBtn);
+    li.append(meta, actions);
+    orgUsersList.appendChild(li);
+  }
+}
+
+async function refreshOrgSwitcher(): Promise<void> {
+  const orgs = await fetchMyOrganizations();
+  const activeOrgId = currentSession?.organizationId || "default";
+  orgSwitcher.replaceChildren();
+  for (const o of orgs) {
+    const opt = document.createElement("option");
+    opt.value = o.id;
+    opt.textContent = o.name;
+    orgSwitcher.appendChild(opt);
+  }
+  if (!Array.from(orgSwitcher.options).some((o) => o.value === activeOrgId)) {
+    const activeOpt = document.createElement("option");
+    activeOpt.value = activeOrgId;
+    activeOpt.textContent = activeOrgId;
+    orgSwitcher.appendChild(activeOpt);
+  }
+  orgSwitcher.value = activeOrgId;
+  activeOrgPill.textContent = orgs.find((o) => o.id === activeOrgId)?.name || activeOrgId;
+  orgCurrentLabel.textContent = `${activeOrgPill.textContent} (${activeOrgId})`;
+  orgMyRoles.textContent = currentSession?.roles.length ? currentSession.roles.join(", ") : "none";
+}
+
+async function refreshOrgsAndUsers(): Promise<void> {
+  const activeOrgId = currentSession?.organizationId || "default";
+  await refreshOrgSwitcher();
+  try {
+    const [policy, myOrgs, allOrgsRes, assignable, dir] = await Promise.all([
+      fetchOrganizationPolicy(),
+      fetchMyOrganizations(),
+      listTenantOrganizations(),
+      listAssignableOrgRoles(),
+      api.listTeamDirectory(),
+    ]);
+
+    if (policy) {
+      orgPolicySummary.textContent = `Multi-Org: ${policy.isMultiOrgEnabled ? "Enabled" : "Disabled"} · Portal Org Creation: ${policy.allowOrgCreationFromPortal ? "Allowed" : "Off"} · In-App/Cloud Creation: ${policy.allowOrgCreationFromCloud ? "Allowed" : "Portal/Admin"} · Assignable Roles: ${assignable.map((r) => r.slug).join(", ") || "standard"}`;
+    } else {
+      orgPolicySummary.textContent = `Active org: ${activeOrgId}. Assignable roles: ${assignable.map((r) => r.slug).join(", ") || "use Blocks Portal for tenant policy"}.`;
+    }
+
+    const merged = allOrgsRes.available && allOrgsRes.items.length > 0 ? allOrgsRes.items : myOrgs;
+    renderOrgsList(merged, activeOrgId);
+    renderOrgDirectoryUsers(dir.users, activeOrgId);
+  } catch (err) {
+    setStatus(orgsStatus, err instanceof Error ? err.message : "Could not load organization metadata.", "error");
+  }
+}
+
+async function handleSwitchOrganization(organizationId: string): Promise<void> {
+  if (!organizationId || organizationId === currentSession?.organizationId) return;
+  setStatus(orgsStatus, `Switching workspace to "${organizationId}"…`, "info");
+  try {
+    const updated = await switchActiveOrganization(organizationId);
+    if (updated) {
+      currentSession = updated;
+      signedInUser.textContent = updated.displayName;
+    }
+    selectedTeamId = "";
+    teamDetailBox.hidden = true;
+    await Promise.all([
+      refreshOrgsAndUsers(),
+      refreshTeams(),
+      refreshKeys(),
+      refreshFiles(),
+      refreshEntries(),
+      refreshShares(),
+      refreshAudit(),
+    ]);
+    setStatus(orgsStatus, `Switched active workspace to "${organizationId}".`, "success");
+  } catch (err) {
+    orgSwitcher.value = currentSession?.organizationId || "default";
+    setStatus(orgsStatus, err instanceof Error ? err.message : "Could not switch organization.", "error");
+  }
+}
+
+function renderTeamsList(teams: VaultTeamSummary[]): void {
+  teamsList.replaceChildren();
+  if (teams.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No Team Vaults yet in this organization. Create one above to collaborate securely.";
+    teamsList.appendChild(li);
+    return;
+  }
+
+  for (const t of teams) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${t.name} `;
+    const rolePill = document.createElement("span");
+    rolePill.className = "mini-pill";
+    rolePill.dataset.tone = t.myRole === "owner" ? "ok" : "warn";
+    rolePill.textContent = t.myRole;
+    title.appendChild(rolePill);
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${t.memberCount} member(s) · ${t.visibility} · org ${t.orgId}${t.description ? ` · ${t.description}` : ""}`;
+    meta.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = selectedTeamId === t.id ? "small" : "plain small";
+    openBtn.textContent = selectedTeamId === t.id ? "Inspecting" : "Members & Settings";
+    openBtn.onclick = () => void openTeamDetail(t.id);
+    actions.appendChild(openBtn);
+
+    li.append(meta, actions);
+    teamsList.appendChild(li);
+  }
+}
+
+function renderTeamMembers(team: VaultTeamSummary, members: VaultTeamMemberSummary[]): void {
+  teamMembersList.replaceChildren();
+  const isOwner = team.myRole === "owner";
+  teamAddMemberForm.hidden = !isOwner;
+  teamArchiveBtn.hidden = !isOwner;
+
+  if (members.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No active team members.";
+    teamMembersList.appendChild(li);
+    return;
+  }
+
+  for (const m of members) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${m.displayName || m.email || m.userId} `;
+    const pill = document.createElement("span");
+    pill.className = "mini-pill";
+    pill.dataset.tone = m.role === "owner" ? "ok" : "warn";
+    pill.textContent = m.role;
+    title.appendChild(pill);
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${m.email || m.userId} · joined ${formatDate(m.joinedAt)}`;
+    meta.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    if (isOwner) {
+      const roleSelect = document.createElement("select");
+      roleSelect.className = "member-role-select";
+      for (const r of ["owner", "editor", "viewer"] as TeamRole[]) {
+        const opt = document.createElement("option");
+        opt.value = r;
+        opt.textContent = r;
+        roleSelect.appendChild(opt);
+      }
+      roleSelect.value = m.role;
+      roleSelect.onchange = async () => {
+        try {
+          const updated = await api.updateTeamMemberRole({
+            teamId: team.id,
+            userId: m.userId,
+            role: roleSelect.value as TeamRole,
+          });
+          setStatus(teamDetailStatus, `Updated role for ${m.email || m.userId} to ${roleSelect.value}.`, "success");
+          renderTeamMembers(updated.team, updated.members);
+          await Promise.all([refreshTeams(), refreshAudit()]);
+        } catch (err) {
+          roleSelect.value = m.role;
+          setStatus(teamDetailStatus, err instanceof Error ? err.message : "Could not update role.", "error");
+        }
+      };
+      actions.appendChild(roleSelect);
+    }
+
+    const canRemove = isOwner || m.userId === currentSession?.userId;
+    if (canRemove) {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "danger small";
+      rmBtn.textContent = m.userId === currentSession?.userId ? "Leave" : "Remove";
+      rmBtn.onclick = async () => {
+        if (!window.confirm(`${rmBtn.textContent} "${m.email || m.displayName}" from team "${team.name}"?`)) return;
+        try {
+          const res = await api.removeTeamMember({ teamId: team.id, userId: m.userId });
+          setStatus(teamDetailStatus, `Updated membership for "${team.name}".`, "warning");
+          if (m.userId === currentSession?.userId) {
+            selectedTeamId = "";
+            teamDetailBox.hidden = true;
+          } else {
+            renderTeamMembers(res.team, res.members);
+          }
+          await Promise.all([refreshTeams(), refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
+        } catch (err) {
+          setStatus(teamDetailStatus, err instanceof Error ? err.message : "Could not remove member.", "error");
+        }
+      };
+      actions.appendChild(rmBtn);
+    }
+
+    li.append(meta, actions);
+    teamMembersList.appendChild(li);
+  }
+}
+
+async function openTeamDetail(teamId: string): Promise<void> {
+  selectedTeamId = teamId;
+  renderTeamsList(cachedTeams);
+  teamDetailBox.hidden = false;
+  setStatus(teamDetailStatus, "Loading team roster…", "info");
+  try {
+    const res = await api.getTeam(teamId);
+    teamDetailTitle.textContent = res.team.name;
+    teamDetailMeta.textContent = `Slug: ${res.team.slug} · Org: ${res.team.orgId} · Visibility: ${res.team.visibility} · Your role: ${res.team.myRole}`;
+    renderTeamMembers(res.team, res.members);
+    setStatus(teamDetailStatus, `${res.members.length} active member(s).`, "info");
+  } catch (err) {
+    setStatus(teamDetailStatus, err instanceof Error ? err.message : "Could not load team details.", "error");
+  }
+}
+
+async function refreshTeams(preserveStatus = false): Promise<void> {
+  try {
+    const res = await api.listTeams();
+    cachedTeams = res.teams;
+    renderTeamScopeDropdowns(res.teams);
+    renderTeamsList(res.teams);
+    if (!preserveStatus) {
+      setStatus(teamsStatus, `${res.teams.length} active team(s) in organization "${res.orgId}".`, "info");
+    }
+  } catch (err) {
+    setStatus(teamsStatus, err instanceof Error ? err.message : "Could not load teams.", "error");
+  }
+}
+
+function renderUserGuide(): void {
+  guideFlowsContainer.replaceChildren();
+  for (const flow of PROCESS_FLOW_CARDS) {
+    const card = document.createElement("article");
+    card.className = "guide-card";
+    const h3 = document.createElement("h3");
+    h3.textContent = flow.title;
+    const summary = document.createElement("p");
+    summary.className = "hint";
+    summary.textContent = flow.summary;
+    const ol = document.createElement("ol");
+    ol.className = "guide-steps";
+    for (const stepText of flow.steps) {
+      const li = document.createElement("li");
+      li.textContent = stepText;
+      ol.appendChild(li);
+    }
+    const guardrail = document.createElement("p");
+    guardrail.className = "guide-guardrail";
+    guardrail.textContent = `Security guardrail: ${flow.guardrail}`;
+    card.append(h3, summary, ol, guardrail);
+    guideFlowsContainer.appendChild(card);
+  }
+
+  guideRolesTbody.replaceChildren();
+  for (const row of ROLE_CAPABILITY_ROWS) {
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.textContent = row.surface;
+    const td2 = document.createElement("td");
+    const code = document.createElement("code");
+    code.textContent = row.role;
+    td2.appendChild(code);
+    const td3 = document.createElement("td");
+    td3.textContent = row.capabilities;
+    tr.append(td1, td2, td3);
+    guideRolesTbody.appendChild(tr);
   }
 }
 
@@ -1009,6 +1581,7 @@ encBtn.onclick = async () => {
   try {
     const chosenFile = fileInput.files?.[0];
     const keyPairId = vaultKeySelect.value || undefined;
+    const selectedTeamScope = vaultScopeSelect.value || undefined;
     if (chosenFile) {
       if (chosenFile.size > MAX_FILE_BYTES) {
         throw new Error(`Choose a file under ${MAX_FILE_BYTES / (1024 * 1024)} MB.`);
@@ -1023,6 +1596,7 @@ encBtn.onclick = async () => {
         salt: saltInput.value,
         keyPairId,
         publicKeyJson: keyPairId ? undefined : loadedExternalPubJson,
+        teamId: selectedTeamScope,
       });
       if (res.saved) {
         setStatus(statusEl, "Encrypted file stored in Private Blocks Data Storage (VLTQ). MFA required to download.", "success");
@@ -1039,6 +1613,7 @@ encBtn.onclick = async () => {
         salt: saltInput.value,
         keyPairId,
         publicKeyJson: keyPairId ? undefined : loadedExternalPubJson,
+        teamId: selectedTeamScope,
       });
       outputText.value = String(res.ciphertextBase64 || "");
       copyOutputBtn.disabled = !outputText.value;
@@ -1157,6 +1732,7 @@ keyGenForm.onsubmit = async (e) => {
     const res = await api.generateKeyPair({
       label: keyLabelInput.value.trim(),
       passphrase: keyPassphraseInput.value || undefined,
+      teamId: keysTeamSelect.value || undefined,
     });
     keyLabelInput.value = "";
     keyPassphraseInput.value = "";
@@ -1186,6 +1762,7 @@ keyImportBtn.onclick = async () => {
       publicKeyJson: await pubFile.text(),
       secretKeyJson: await keyFile.text(),
       passphrase: keyPassphraseInput.value || undefined,
+      teamId: keysTeamSelect.value || undefined,
     });
     importPubFile.value = "";
     importKeyFile.value = "";
@@ -1205,10 +1782,132 @@ filesRefreshBtn.onclick = () => void refreshFiles();
 entriesRefreshBtn.onclick = () => void refreshEntries();
 sharesRefreshBtn.onclick = () => void refreshShares();
 auditRefreshBtn.onclick = () => void refreshAudit();
+orgsRefreshBtn.onclick = () => void refreshOrgsAndUsers();
+teamsRefreshBtn.onclick = () => void refreshTeams();
 filesSearch.oninput = () => void refreshFiles();
 entriesSearch.oninput = () => void refreshEntries();
+storageTeamFilter.onchange = () => void Promise.all([refreshFiles(), refreshEntries()]);
+auditTeamFilter.onchange = () => void refreshAudit();
+orgSwitcher.onchange = () => void handleSwitchOrganization(orgSwitcher.value);
 claimInspectBtn.onclick = () => void inspectMagicShare(claimMagicInput.value);
 claimNowBtn.onclick = () => void claimMagicShare();
+
+orgCreateForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const name = orgNameInput.value.trim();
+  if (!name) return;
+  if (!window.confirm(`Create new Blocks organization "${name}"?`)) return;
+  orgCreateBtn.disabled = true;
+  setStatus(orgsStatus, `Creating organization "${name}"…`, "info");
+  try {
+    await createTenantOrganization({ name, description: orgDescInput.value.trim() || undefined });
+    orgNameInput.value = "";
+    orgDescInput.value = "";
+    setStatus(orgsStatus, `Organization "${name}" created. Assign members below or via SELISE Blocks Portal.`, "success");
+    await refreshOrgsAndUsers();
+  } catch (err) {
+    setStatus(
+      orgsStatus,
+      err instanceof Error
+        ? `${err.message} (If cloud org creation is off, create organizations from the SELISE Blocks Portal or CLI.)`
+        : "Could not create organization.",
+      "error"
+    );
+  } finally {
+    orgCreateBtn.disabled = false;
+  }
+};
+
+orgInviteForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const email = orgInviteEmail.value.trim();
+  const role = orgInviteRole.value || "vault-member";
+  const activeOrgId = currentSession?.organizationId || "default";
+  if (!email) return;
+  if (!window.confirm(`Invite / add "${email}" with role "${role}" in organization "${activeOrgId}"?`)) return;
+  orgInviteBtn.disabled = true;
+  setStatus(orgsStatus, `Inviting ${email}…`, "info");
+  try {
+    await inviteOrgUser({
+      email,
+      firstName: orgInviteFirst.value.trim() || undefined,
+      lastName: orgInviteLast.value.trim() || undefined,
+      organizationId: activeOrgId === "default" ? undefined : activeOrgId,
+      roles: [role],
+    });
+    orgInviteEmail.value = "";
+    orgInviteFirst.value = "";
+    orgInviteLast.value = "";
+    setStatus(orgsStatus, `Invited ${email} with role "${role}".`, "success");
+    await refreshOrgsAndUsers();
+  } catch (err) {
+    setStatus(orgsStatus, err instanceof Error ? err.message : "Could not invite user.", "error");
+  } finally {
+    orgInviteBtn.disabled = false;
+  }
+};
+
+teamCreateForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const name = teamNameInput.value.trim();
+  if (!name) return;
+  teamCreateBtn.disabled = true;
+  setStatus(teamsStatus, `Creating team vault "${name}"…`, "info");
+  try {
+    const res = await api.createTeam({
+      name,
+      description: teamDescInput.value.trim() || undefined,
+      visibility: teamVisibilitySelect.value === "org" ? "org" : "private",
+    });
+    teamNameInput.value = "";
+    teamDescInput.value = "";
+    setStatus(teamsStatus, `Created team "${res.team.name}". You are team owner.`, "success");
+    await Promise.all([refreshTeams(true), refreshAudit()]);
+    await openTeamDetail(res.team.id);
+  } catch (err) {
+    setStatus(teamsStatus, err instanceof Error ? err.message : "Could not create team.", "error");
+  } finally {
+    teamCreateBtn.disabled = false;
+  }
+};
+
+teamAddMemberForm.onsubmit = async (e) => {
+  e.preventDefault();
+  if (!selectedTeamId) return;
+  const email = teamMemberEmail.value.trim();
+  if (!email) return;
+  teamAddMemberBtn.disabled = true;
+  setStatus(teamDetailStatus, `Adding ${email} to team…`, "info");
+  try {
+    const res = await api.addTeamMember({
+      teamId: selectedTeamId,
+      email,
+      role: (teamMemberRole.value as TeamRole) || "editor",
+    });
+    teamMemberEmail.value = "";
+    setStatus(teamDetailStatus, `Added ${email} as ${teamMemberRole.value}.`, "success");
+    renderTeamMembers(res.team, res.members);
+    await Promise.all([refreshTeams(), refreshAudit()]);
+  } catch (err) {
+    setStatus(teamDetailStatus, err instanceof Error ? err.message : "Could not add team member.", "error");
+  } finally {
+    teamAddMemberBtn.disabled = false;
+  }
+};
+
+teamArchiveBtn.onclick = async () => {
+  if (!selectedTeamId) return;
+  if (!window.confirm("Archive this Team Vault? Existing members will lose team workspace access.")) return;
+  try {
+    await api.archiveTeam(selectedTeamId);
+    selectedTeamId = "";
+    teamDetailBox.hidden = true;
+    setStatus(teamsStatus, "Team archived.", "warning");
+    await Promise.all([refreshTeams(true), refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
+  } catch (err) {
+    setStatus(teamsStatus, err instanceof Error ? err.message : "Could not archive team.", "error");
+  }
+};
 
 filesUploadTrigger.onclick = () => filesUploadInput.click();
 filesUploadInput.onchange = async () => {
@@ -1228,6 +1927,7 @@ filesUploadInput.onchange = async () => {
       sizeBytes: bytes.byteLength,
       encryptedBase64: bytesToBase64(bytes),
       keyPairId: vaultKeySelect.value || undefined,
+      teamId: filesUploadTeam.value || undefined,
     });
     setStatus(filesStatus, `Uploaded "${f.name}" (VLTQ validated).`, "success");
     await Promise.all([refreshFiles(), refreshAudit()]);
@@ -1366,9 +2066,11 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
+  currentSession = session;
   signedInUser.textContent = session.displayName;
   loginView.hidden = true;
   appView.hidden = false;
+  renderUserGuide();
   activateTab("tab-crypto");
   let wokeNoticeShown = false;
   const wakingApi = createVaultFunctionsApi((msg) => {
@@ -1383,7 +2085,15 @@ async function bootstrap(): Promise<void> {
     mfaStepUpEnabled = true;
     setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
   }
-  await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshShares(), refreshAudit()]);
+  await Promise.all([
+    refreshOrgsAndUsers(),
+    refreshTeams(),
+    refreshKeys(),
+    refreshFiles(),
+    refreshEntries(),
+    refreshShares(),
+    refreshAudit(),
+  ]);
 
   const queuedShareToken = sessionStorage.getItem(PENDING_SHARE_STORAGE_KEY);
   if (queuedShareToken) {

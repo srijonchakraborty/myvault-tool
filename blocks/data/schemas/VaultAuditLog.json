@@ -11,6 +11,8 @@
     { "name": "reason", "type": "String", "isArray": false },
     { "name": "requestId", "type": "String", "isArray": false },
     { "name": "actorUserId", "type": "String", "isArray": false },
+    { "name": "teamId", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false },
     { "name": "occurredAt", "type": "DateTime", "isArray": false }
   ]
 }

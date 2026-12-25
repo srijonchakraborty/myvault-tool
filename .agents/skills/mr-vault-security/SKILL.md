@@ -62,8 +62,8 @@ This skill encodes the non-negotiable security invariants, workspace layout, and
    - Run `completeUpload` when `uploadCompletionRequired` is `true` and accept only `verificationStatus === "Verified"`.
    - Proxy encrypted file downloads through `vault-files` so every download enforces MFA and emits a `VaultAuditLog` record.
 
-6. **Owner-only Data Gateway RLS.**
-   - Schemas `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` all use `accessLevel: 3` (`Custom`) with owner-only allow policies (`CreatedBy == UserId`).
+6. **Owner & team-scoped Data Gateway RLS.**
+   - Schemas `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultTeam`, `VaultTeamMember`, and `VaultAuditLog` all use `accessLevel: 3` (`Custom`) with owner (`CreatedBy == UserId`) and active team membership (`EXISTS_IN VaultTeamMember`) allow policies, plus organization isolation (`orgId`).
    - `VaultAuditLog` has no EDIT or DELETE allow policies (append-only).
    - Never switch a schema to `Public` (`2`) or plain `User` (`1`).
 

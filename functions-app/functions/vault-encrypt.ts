@@ -1,5 +1,5 @@
 import { writeAuditEvent } from "@lib/audit";
-import { asInputObject, assertOwner, requireUser } from "@lib/auth";
+import { asInputObject, requireUser } from "@lib/auth";
 import { fromBase64, sha256Hex, toBase64, toBytes, zeroize } from "@lib/crypto";
 import {
   VLTQ_SUITE_NAME,
@@ -12,6 +12,11 @@ import {
   extractSingleItem,
   uploadPrivateVaultFile,
 } from "@lib/storage";
+import {
+  authorizeVaultResource,
+  normalizeOrgId,
+  requireTeamMembership,
+} from "@lib/teams";
 import {
   MAX_FILE_BYTES,
   MAX_TEXT_BYTES,
@@ -28,6 +33,9 @@ const encoder = new TextEncoder();
 export default async function (rawInput: unknown, ctx: FnContext) {
   const user = requireUser(ctx);
   const input = asInputObject(rawInput);
+  const callerOrg = normalizeOrgId(user.organizationId);
+  const requestedTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
+  const targetTeam = requestedTeamId ? await requireTeamMembership(ctx, user, requestedTeamId, "editor") : null;
 
   let password = "";
   const salt = typeof input.salt === "string" ? input.salt : "";
@@ -49,13 +57,18 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     }
     const keysCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultKeyPair");
     const rec = extractSingleItem(
-      await keysCol.get(keyPairId, { fields: ["publicKeyJson", "ownerUserId", "status", "keyFingerprint"] }),
+      await keysCol.get(keyPairId, {
+        fields: ["publicKeyJson", "ownerUserId", "status", "keyFingerprint", "teamId", "orgId", "OrganizationId"],
+      }),
       "VaultKeyPair"
     );
     if (!rec) {
       ctx.throwError(404, "VAULT_NOT_FOUND", "Keypair not found.");
     }
-    assertOwner(ctx, rec.ownerUserId, user.userId, "Keypair");
+    const keyAuthz = await authorizeVaultResource(ctx, rec, user, "Keypair", "viewer");
+    if (targetTeam && keyAuthz.teamId && keyAuthz.teamId !== targetTeam.id) {
+      ctx.throwError(403, "VAULT_TEAM_KEY_MISMATCH", "Select a keypair belonging to this team or your personal keystore.");
+    }
     if (rec.status === "revoked") {
       ctx.throwError(400, "VAULT_KEY_REVOKED", "This keypair is revoked and cannot be used for new encryptions.");
     }
@@ -103,6 +116,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
           resourceId: keyPairId || undefined,
           mfaVerified: false,
           actorUserId: user.userId,
+          teamId: targetTeam?.id || "",
+          orgId: callerOrg,
         });
         return {
           mode: "file",
@@ -120,6 +135,9 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       const uploaded = await uploadPrivateVaultFile(ctx, {
         storedFileName,
         encryptedBytes,
+        teamId: targetTeam?.id,
+        memberUserIds: targetTeam?.memberUserIds,
+        ownerUserIds: targetTeam ? [targetTeam.ownerUserId] : undefined,
       });
 
       const filesCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultFile");
@@ -138,6 +156,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         keyFingerprint,
         configurationName: uploaded.configurationName,
         ownerUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
         uploadedAt: nowIso,
       });
       const vaultFileId = extractCreatedId(metaRes);
@@ -150,6 +170,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         mfaVerified: false,
         reason: `bytes=${encryptedBytes.byteLength}`,
         actorUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
       });
 
       return {
@@ -168,6 +190,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
           sha256,
           keyPairId,
           keyFingerprint,
+          teamId: targetTeam?.id || "",
+          teamName: targetTeam?.name || "",
           uploadedAt: nowIso,
         },
       };
@@ -209,6 +233,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         keyFingerprint,
         encryptedAt: nowIso,
         ownerUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
       });
       const entryId = extractCreatedId(created);
       await writeAuditEvent(ctx, {
@@ -218,6 +244,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         resourceId: entryId,
         mfaVerified: false,
         actorUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
       });
       return {
         mode: "text",
@@ -231,6 +259,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
           label,
           keyPairId,
           keyFingerprint,
+          teamId: targetTeam?.id || "",
+          teamName: targetTeam?.name || "",
           encryptedAt: nowIso,
         },
       };
@@ -243,6 +273,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       resourceId: keyPairId || undefined,
       mfaVerified: false,
       actorUserId: user.userId,
+      teamId: targetTeam?.id || "",
+      orgId: callerOrg,
     });
 
     return {

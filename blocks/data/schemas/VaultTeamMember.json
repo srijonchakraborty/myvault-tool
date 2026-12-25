@@ -1,0 +1,17 @@
+{
+  "schemaName": "VaultTeamMember",
+  "collectionName": "VaultTeamMembers",
+  "schemaType": 1,
+  "fields": [
+    { "name": "teamId", "type": "String", "isArray": false },
+    { "name": "teamName", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false },
+    { "name": "userId", "type": "String", "isArray": false },
+    { "name": "email", "type": "String", "isArray": false },
+    { "name": "displayName", "type": "String", "isArray": false },
+    { "name": "role", "type": "String", "isArray": false },
+    { "name": "status", "type": "String", "isArray": false },
+    { "name": "addedByUserId", "type": "String", "isArray": false },
+    { "name": "joinedAt", "type": "DateTime", "isArray": false }
+  ]
+}

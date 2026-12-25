@@ -2,7 +2,6 @@ import { writeAuditEvent } from "@lib/audit";
 import {
   SECRET_MASTER_KEK,
   asInputObject,
-  assertOwner,
   getRequiredSecretBytes,
   requireUser,
 } from "@lib/auth";
@@ -15,6 +14,7 @@ import {
   downloadPrivateVaultFileBytes,
   extractSingleItem,
 } from "@lib/storage";
+import { authorizeVaultResource, normalizeOrgId } from "@lib/teams";
 import { validateEncryptionPassword, validateResourceId } from "@lib/validation";
 
 const decoder = new TextDecoder();
@@ -22,6 +22,7 @@ const decoder = new TextDecoder();
 export default async function (rawInput: unknown, ctx: FnContext) {
   const user = requireUser(ctx);
   const input = asInputObject(rawInput);
+  const callerOrg = normalizeOrgId(user.organizationId);
 
   let password = "";
   const salt = typeof input.salt === "string" ? input.salt : "";
@@ -56,26 +57,37 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     });
   }
 
-  // Resolve ciphertext bytes and output mode
   let payloadBytes: Uint8Array<ArrayBuffer>;
   let isFile = false;
   let outputFileName = "decrypted-file";
   let outputMimeType = "application/octet-stream";
   let defaultKeyPairId = keyPairIdRaw;
+  let resolvedTeamId = "";
 
   if (vaultFileIdRaw) {
     const vaultFileId = validateResourceId(vaultFileIdRaw, "vault file ID");
     const filesCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultFile");
     const fileRec = extractSingleItem(
       await filesCol.get(vaultFileId, {
-        fields: ["fileId", "originalFileName", "mimeType", "keyPairId", "configurationName", "ownerUserId"],
+        fields: [
+          "fileId",
+          "originalFileName",
+          "mimeType",
+          "keyPairId",
+          "configurationName",
+          "ownerUserId",
+          "teamId",
+          "orgId",
+          "OrganizationId",
+        ],
       }),
       "VaultFile"
     );
     if (!fileRec) {
       ctx.throwError(404, "VAULT_NOT_FOUND", "Encrypted file not found.");
     }
-    assertOwner(ctx, fileRec.ownerUserId, user.userId, "File");
+    const fileAuthz = await authorizeVaultResource(ctx, fileRec, user, "File", "viewer");
+    resolvedTeamId = fileAuthz.teamId;
     payloadBytes = await downloadPrivateVaultFileBytes(
       ctx,
       String(fileRec.fileId),
@@ -91,13 +103,16 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     const entryId = validateResourceId(entryIdRaw, "entry ID");
     const entriesCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultEntry");
     const entryRec = extractSingleItem(
-      await entriesCol.get(entryId, { fields: ["encryption", "keyPairId", "ownerUserId"] }),
+      await entriesCol.get(entryId, {
+        fields: ["encryption", "keyPairId", "ownerUserId", "teamId", "orgId", "OrganizationId"],
+      }),
       "VaultEntry"
     );
     if (!entryRec) {
       ctx.throwError(404, "VAULT_NOT_FOUND", "Saved entry not found.");
     }
-    assertOwner(ctx, entryRec.ownerUserId, user.userId, "Entry");
+    const entryAuthz = await authorizeVaultResource(ctx, entryRec, user, "Entry", "viewer");
+    resolvedTeamId = entryAuthz.teamId;
     payloadBytes = fromBase64(String(entryRec.encryption || ""));
     if (!defaultKeyPairId && typeof entryRec.keyPairId === "string" && entryRec.keyPairId) {
       defaultKeyPairId = entryRec.keyPairId;
@@ -119,7 +134,6 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     ctx.throwError(400, "VAULT_FORMAT_REJECTED", err instanceof Error ? err.message : "Only VLTQ payloads are accepted.");
   }
 
-  // Resolve private key (Vault envelope OR user-supplied offline .key.json)
   let secretKey: Uint8Array<ArrayBuffer> | null = null;
   let kekBytes: Uint8Array<ArrayBuffer> | null = null;
   let plainBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -129,26 +143,31 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       const keyPairId = validateResourceId(defaultKeyPairId, "keyPair ID");
       const keysCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultKeyPair");
       const keyRec = extractSingleItem(
-        await keysCol.get(keyPairId, { fields: ["envelopeRef", "ownerUserId", "hasPassphraseLayer"] }),
+        await keysCol.get(keyPairId, {
+          fields: ["envelopeRef", "ownerUserId", "hasPassphraseLayer", "teamId", "orgId", "OrganizationId"],
+        }),
         "VaultKeyPair"
       );
       if (!keyRec) {
         ctx.throwError(404, "VAULT_NOT_FOUND", "Keypair not found.");
       }
-      assertOwner(ctx, keyRec.ownerUserId, user.userId, "Keypair");
+      const keyAuthz = await authorizeVaultResource(ctx, keyRec, user, "Keypair", "viewer");
+      if (!resolvedTeamId) resolvedTeamId = keyAuthz.teamId;
+
       const envelopeDoc = await ctx.db.collection(KEY_ENVELOPES_COLLECTION).findOne({
         envelopeRef: ctx.db.safe(String(keyRec.envelopeRef || "")),
         keyPairId: ctx.db.safe(keyPairId),
-        ownerUserId: user.userId,
+        ...(keyAuthz.isTeam ? {} : { ownerUserId: user.userId }),
       });
-      if (!envelopeDoc) {
+      if (!envelopeDoc || String(envelopeDoc.teamId || "") !== keyAuthz.teamId) {
         ctx.throwError(404, "VAULT_ENVELOPE_MISSING", "Encrypted private key envelope not found.");
       }
       kekBytes = await getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
+      const sealingOwnerUserId = String(envelopeDoc.ownerUserId || keyRec.ownerUserId || user.userId);
       secretKey = await openPrivateKey(
         envelopeDoc as unknown as PrivateKeyEnvelope,
         toBase64(kekBytes),
-        user.userId,
+        sealingOwnerUserId,
         passphrase
       );
     } else if (typeof input.secretKeyJson === "string" && input.secretKeyJson.trim()) {
@@ -166,6 +185,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       resourceId: mfaTargetId || undefined,
       mfaVerified: requiresMfa,
       actorUserId: user.userId,
+      teamId: resolvedTeamId,
+      orgId: callerOrg,
     });
 
     if (isFile) {
@@ -193,6 +214,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       mfaVerified: requiresMfa,
       reason: err instanceof Error ? err.message : "decrypt_failed",
       actorUserId: user.userId,
+      teamId: resolvedTeamId,
+      orgId: callerOrg,
     });
     ctx.throwError(400, "VAULT_DECRYPT_FAILED", err instanceof Error ? err.message : "Decryption failed.");
   } finally {

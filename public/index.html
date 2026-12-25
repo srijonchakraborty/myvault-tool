@@ -31,7 +31,13 @@
         <p class="hint">Zero-crypto browser client backed by Blocks Functions, envelope-encrypted PQC keys, private Data Storage, and step-up MFA.</p>
       </div>
       <div class="session-bar">
-        <span class="hint">Signed in as <strong id="signed-in-user">User</strong></span>
+        <div class="org-switcher-wrap">
+          <label for="org-switcher" class="sr-only">Workspace organization</label>
+          <select id="org-switcher" class="org-select" aria-label="Workspace organization" title="Switch active organization workspace">
+            <option value="default">Default Organization</option>
+          </select>
+        </div>
+        <span class="hint">Signed in as <strong id="signed-in-user">User</strong> <span id="active-org-pill" class="mini-pill">default</span></span>
         <button id="logout-btn" type="button" class="plain small">Sign out</button>
       </div>
     </header>
@@ -40,8 +46,10 @@
       <button id="tab-crypto" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-crypto">Encrypt / Decrypt</button>
       <button id="tab-keys" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-keys" tabindex="-1">Keys <span id="keys-tab-count" class="tab-count">0</span></button>
       <button id="tab-storage" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Saved &amp; Files <span id="storage-tab-count" class="tab-count">0</span></button>
+      <button id="tab-teams" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-teams" tabindex="-1">Orgs &amp; Teams <span id="teams-tab-count" class="tab-count">0</span></button>
       <button id="tab-mfa" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-mfa" tabindex="-1">MFA &amp; Security</button>
       <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1">Audit</button>
+      <button id="tab-guide" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1">User Guide</button>
     </nav>
 
     <!-- Tab 1: Encrypt / Decrypt -->
@@ -112,12 +120,24 @@
 
           <div class="field-grid">
             <div>
-              <label for="file">Or choose a file (max 5 MB; encrypted server-side)</label>
-              <input id="file" type="file">
+              <label for="vault-scope-select">Vault workspace target (encrypt / save)</label>
+              <select id="vault-scope-select">
+                <option value="">Personal Vault (owner-only)</option>
+              </select>
             </div>
             <div>
               <label for="save-label">Label (optional: save text entry to Vault DB)</label>
               <input id="save-label" type="text" maxlength="200" autocomplete="off" placeholder="e.g. Recovery notes">
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div>
+              <label for="file">Or choose a file (max 5 MB; encrypted server-side)</label>
+              <input id="file" type="file">
+            </div>
+            <div class="hint align-end-hint">
+              Select a Team Vault above to store shared entries or encrypted <code>.vault</code> files with your team members.
             </div>
           </div>
 
@@ -157,9 +177,15 @@
                 <input id="key-label" type="text" maxlength="200" required placeholder="e.g. Primary Vault Key 2026">
               </div>
               <div>
-                <label for="key-passphrase">Optional key-protection passphrase (min 12 chars)</label>
-                <input id="key-passphrase" type="password" minlength="12" placeholder="Leave blank for server KEK only">
+                <label for="keys-team-select">Keystore owner</label>
+                <select id="keys-team-select">
+                  <option value="">Personal Keystore (owner-only)</option>
+                </select>
               </div>
+            </div>
+            <div>
+              <label for="key-passphrase">Optional key-protection passphrase (min 12 chars)</label>
+              <input id="key-passphrase" type="password" minlength="12" placeholder="Leave blank for server KEK only">
             </div>
             <div class="actions">
               <button id="key-gen-btn" type="submit">Generate &amp; Seal Keypair</button>
@@ -209,7 +235,14 @@
         </summary>
         <div class="accordion-body">
           <div class="toolbar">
+            <select id="storage-team-filter" class="scope-filter" aria-label="Filter files and entries by team">
+              <option value="">All personal + team vaults</option>
+              <option value="__personal__">Personal Vault only</option>
+            </select>
             <input id="files-search" type="search" placeholder="Search encrypted files…" autocomplete="off">
+            <select id="files-upload-team" class="scope-filter" aria-label="Upload .vault destination">
+              <option value="">Upload to Personal Vault</option>
+            </select>
             <button id="files-upload-trigger" type="button" class="plain small">Upload .vault</button>
             <button id="files-refresh-btn" type="button" class="plain small">Refresh</button>
           </div>
@@ -266,7 +299,153 @@
       </details>
     </div>
 
-    <!-- Tab 4: MFA & Security -->
+    <!-- Tab 4: Organizations & Teams -->
+    <div id="panel-teams" class="tab-panel" role="tabpanel" aria-labelledby="tab-teams" hidden>
+      <details class="card accordion" open>
+        <summary>
+          <span class="summary-main">Organization workspaces &amp; IAM access <span class="summary-sub">Blocks IAM · Multi-Org</span></span>
+        </summary>
+        <div class="accordion-body">
+          <div class="settings-current">
+            <p class="hint">Active Organization: <strong id="org-current-label">default</strong> · Assigned RBAC roles: <strong id="org-my-roles">none</strong></p>
+            <p id="org-policy-summary" class="hint">Loading tenant multi-organization policy…</p>
+          </div>
+
+          <div class="toolbar">
+            <button id="orgs-refresh-btn" type="button" class="plain small">Refresh Orgs &amp; Users</button>
+          </div>
+          <p id="orgs-status" role="status" class="status-banner" data-tone="info"></p>
+
+          <div class="save-box">
+            <h3>Create organization workspace</h3>
+            <p class="hint">Organizations isolate members and vaults. You can create organizations here (when cloud org creation is enabled) or in the SELISE Blocks OS Portal.</p>
+            <form id="org-create-form" autocomplete="off">
+              <div class="field-grid">
+                <div>
+                  <label for="org-name-input">Organization name</label>
+                  <input id="org-name-input" type="text" maxlength="120" required placeholder="e.g. Acme Security Team">
+                </div>
+                <div>
+                  <label for="org-desc-input">Description (optional)</label>
+                  <input id="org-desc-input" type="text" maxlength="240" placeholder="Workspace purpose">
+                </div>
+              </div>
+              <div class="actions">
+                <button id="org-create-btn" type="submit" class="plain">Create Organization</button>
+              </div>
+            </form>
+            <ul id="orgs-list" class="saved-list"></ul>
+          </div>
+
+          <div class="save-box">
+            <h3>Organization members &amp; RBAC roles</h3>
+            <p class="hint">Invite users or assign custom Mr. Vault roles (<code>vault-org-admin</code>, <code>vault-member</code>, <code>vault-viewer</code>) in the active organization.</p>
+            <form id="org-invite-form" autocomplete="off">
+              <div class="field-grid">
+                <div>
+                  <label for="org-invite-email">Member email</label>
+                  <input id="org-invite-email" type="email" required placeholder="teammate@example.com">
+                </div>
+                <div>
+                  <label for="org-invite-role">Role in active organization</label>
+                  <select id="org-invite-role">
+                    <option value="vault-member">vault-member (Keys, Encrypt, Share)</option>
+                    <option value="vault-org-admin">vault-org-admin (Full Org Admin)</option>
+                    <option value="vault-viewer">vault-viewer (Read &amp; Claim Only)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-grid">
+                <div>
+                  <label for="org-invite-first">First name (optional)</label>
+                  <input id="org-invite-first" type="text" maxlength="80" placeholder="First name">
+                </div>
+                <div>
+                  <label for="org-invite-last">Last name (optional)</label>
+                  <input id="org-invite-last" type="text" maxlength="80" placeholder="Last name">
+                </div>
+              </div>
+              <div class="actions">
+                <button id="org-invite-btn" type="submit">Invite / Add User to Org</button>
+              </div>
+            </form>
+            <ul id="org-users-list" class="saved-list"></ul>
+          </div>
+        </div>
+      </details>
+
+      <details class="card accordion" open>
+        <summary>
+          <span class="summary-main">Team Vaults <span class="summary-sub">Shared Keys, Entries &amp; Files · Role-Gated</span></span>
+        </summary>
+        <div class="accordion-body">
+          <form id="team-create-form" autocomplete="off">
+            <div class="field-grid">
+              <div>
+                <label for="team-name-input">Team name</label>
+                <input id="team-name-input" type="text" maxlength="200" required placeholder="e.g. Incident Response Vault">
+              </div>
+              <div>
+                <label for="team-visibility-select">Visibility</label>
+                <select id="team-visibility-select">
+                  <option value="private">Private (invited team members only)</option>
+                  <option value="org">Organization (internal org workspace)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label for="team-desc-input">Team description (optional)</label>
+              <input id="team-desc-input" type="text" maxlength="400" placeholder="Shared secrets, keypairs, and encrypted backups">
+            </div>
+            <div class="actions">
+              <button id="team-create-btn" type="submit">Create Team Vault</button>
+              <button id="teams-refresh-btn" type="button" class="plain small">Refresh Teams</button>
+            </div>
+          </form>
+
+          <p id="teams-status" role="status" class="status-banner" data-tone="info"></p>
+          <ul id="teams-list" class="saved-list"></ul>
+
+          <div id="team-detail-box" class="save-box" hidden>
+            <div class="card-head">
+              <div>
+                <h3 id="team-detail-title">Team details</h3>
+                <p id="team-detail-meta" class="hint"></p>
+              </div>
+              <div class="saved-actions">
+                <button id="team-archive-btn" type="button" class="danger small">Archive Team</button>
+              </div>
+            </div>
+
+            <form id="team-add-member-form" autocomplete="off">
+              <div class="field-grid">
+                <div>
+                  <label for="team-member-email">Add teammate by email (must exist in Blocks IAM)</label>
+                  <input id="team-member-email" type="email" list="org-directory-datalist" required placeholder="teammate@example.com">
+                  <datalist id="org-directory-datalist"></datalist>
+                </div>
+                <div>
+                  <label for="team-member-role">Team role</label>
+                  <select id="team-member-role">
+                    <option value="editor">editor (encrypt, upload, generate keys, share)</option>
+                    <option value="viewer">viewer (decrypt, download, inspect)</option>
+                    <option value="owner">owner (manage team, members, delete, export keys)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="actions">
+                <button id="team-add-member-btn" type="submit" class="plain">Add Team Member</button>
+              </div>
+            </form>
+
+            <p id="team-detail-status" role="status" class="status-banner" data-tone="info"></p>
+            <ul id="team-members-list" class="saved-list"></ul>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Tab 5: MFA & Security -->
     <div id="panel-mfa" class="tab-panel" role="tabpanel" aria-labelledby="tab-mfa" hidden>
       <details class="card accordion" open>
         <summary>
@@ -317,6 +496,9 @@
         </summary>
         <div class="accordion-body">
           <div class="toolbar">
+            <select id="audit-team-filter" class="scope-filter" aria-label="Filter audit events by team">
+              <option value="">All org + team events</option>
+            </select>
             <button id="audit-refresh-btn" type="button" class="plain small">Refresh</button>
           </div>
           <p id="audit-status" role="status" class="status-banner"></p>
@@ -333,6 +515,39 @@
                 </tr>
               </thead>
               <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Tab 7: User Guide & Process Flows -->
+    <div id="panel-guide" class="tab-panel" role="tabpanel" aria-labelledby="tab-guide" hidden>
+      <details class="card accordion" open>
+        <summary>
+          <span class="summary-main">Mr. Vault User Guide &amp; Quick Start <span class="summary-sub">Zero Frontend Crypto · VLTQ · Multi-Org &amp; Teams</span></span>
+        </summary>
+        <div class="accordion-body">
+          <p class="hint">All post-quantum X-Wing encryption, private key sealing, Blocks Data Storage access, Magic-Link sharing, and MFA verification execute exclusively on SELISE Blocks OS backend Functions. Full documentation and Mermaid architecture/process diagrams are also maintained in <code>docs/USER_GUIDE.md</code> and <code>docs/ARCHITECTURE.md</code>.</p>
+          <div id="guide-flows-container" class="guide-grid"></div>
+        </div>
+      </details>
+
+      <details class="card accordion" open>
+        <summary>
+          <span class="summary-main">Organization &amp; Team Role Matrix <span class="summary-sub">RBAC + Team Vault ACLs</span></span>
+        </summary>
+        <div class="accordion-body">
+          <div class="table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Layer</th>
+                  <th>Role</th>
+                  <th>Allowed Operations</th>
+                </tr>
+              </thead>
+              <tbody id="guide-roles-tbody"></tbody>
             </table>
           </div>
         </div>

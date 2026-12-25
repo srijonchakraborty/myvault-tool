@@ -63,6 +63,15 @@ const ROUTE_TO_FN = new Map([
   ["vault/share/claim", "vault-share"],
   ["vault/share/revoke", "vault-share"],
   ["vault/audit/list", "vault-audit"],
+  ["vault/teams/list", "vault-teams"],
+  ["vault/teams/get", "vault-teams"],
+  ["vault/teams/create", "vault-teams"],
+  ["vault/teams/update", "vault-teams"],
+  ["vault/teams/archive", "vault-teams"],
+  ["vault/teams/members/add", "vault-teams"],
+  ["vault/teams/members/role", "vault-teams"],
+  ["vault/teams/members/remove", "vault-teams"],
+  ["vault/teams/directory", "vault-teams"],
 ]);
 
 let tmpDir;
@@ -128,10 +137,87 @@ async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) 
             lastName: user.lastName,
             email: user.email,
             userName: user.email,
-            roles: { default: ["clouduser"] },
+            organizationId: user.organizationId || "default",
+            roles: { [user.organizationId || "default"]: ["vault-org-admin"] },
           },
         }),
       });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/organizations/my")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          organizations: [
+            { itemId: "default", name: "Default Organization", isDefault: true, isEnabled: true },
+            { itemId: "org-sec", name: "Security Division", isDefault: false, isEnabled: true },
+          ],
+          isSuccess: true,
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/organizations/config")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          isMultiOrgEnabled: true,
+          allowOrgCreationFromPortal: true,
+          allowOrgCreationFromCloud: false,
+          allowOrgCreationFromSignup: false,
+          isOrgNameUniquenessEnabled: true,
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/organizations")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          organizations: [
+            { itemId: "default", name: "Default Organization", isDefault: true, isEnabled: true },
+            { itemId: "org-sec", name: "Security Division", isDefault: false, isEnabled: true },
+          ],
+          totalCount: 2,
+          isSuccess: true,
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/roles/assignable")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: [
+            { name: "Vault Org Admin", slug: "vault-org-admin" },
+            { name: "Vault Member", slug: "vault-member" },
+            { name: "Vault Viewer", slug: "vault-viewer" },
+          ],
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/auth/switch-org")) {
+      const payload = req.postDataJSON?.() || {};
+      const nextOrg = String(payload.organization_id || payload.organizationId || "default");
+      const current = getActiveUser();
+      if (current) {
+        const switched = { ...current, organizationId: nextOrg };
+        setActiveUser(switched);
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            access_token: `tok-${switched.userId}`,
+            refresh_token: `ref-${switched.userId}`,
+            expires_in: 900,
+          }),
+        });
+      }
     }
 
     if (url.pathname.includes("/iam/v4/auth/logout")) {
@@ -380,4 +466,74 @@ test("Mr. Vault full E2E: SSO login, keygen, VLTQ encrypt/decrypt, MFA step-up, 
   await page2.click("#tab-audit");
   await expect(page2.locator("#audit-tbody")).toContainText("share_revoke");
   await aliceCtx2.close();
+});
+
+test("Mr. Vault Orgs, Teams & User Guide E2E: org switcher, team collaboration, and in-app process flows", async ({ browser }) => {
+  const state = createInMemoryPlatformState();
+  const alice = { userId: "alice-1", firstName: "Alice", lastName: "Admin", displayName: "Alice Admin", email: "alice@example.com", organizationId: "default" };
+  const bob = { userId: "bob-2", firstName: "Bob", lastName: "Member", displayName: "Bob Member", email: "bob@example.com", organizationId: "default" };
+
+  // 1. Alice signs in, opens Orgs & Teams tab, creates "Blue Team Vault", adds Bob as editor, and verifies User Guide
+  const aliceCtx = await browser.newContext();
+  let aliceCurrent = alice;
+  await attachBlocksRoutes(aliceCtx, state, () => aliceCurrent, (u) => { aliceCurrent = u; });
+  const page = await aliceCtx.newPage();
+  await page.goto(serverHandle.baseUrl);
+  await page.click("#sso-login-btn");
+  await expect(page.locator("#app-view")).toBeVisible();
+
+  await page.click("#tab-teams");
+  await expect(page.locator("#org-policy-summary")).toContainText("Multi-Org: Enabled");
+  await page.fill("#team-name-input", "Blue Team Vault");
+  await page.fill("#team-desc-input", "Incident keys and shared secrets");
+  await page.click("#team-create-btn");
+  await expect(page.locator("#teams-status")).toContainText('Created team "Blue Team Vault"');
+  await expect(page.locator("#team-detail-box")).toBeVisible();
+
+  await page.fill("#team-member-email", "bob@example.com");
+  await page.selectOption("#team-member-role", "editor");
+  await page.click("#team-add-member-btn");
+  await expect(page.locator("#team-members-list")).toContainText("bob@example.com");
+
+  // Encrypt and save an entry scoped to "Blue Team Vault"
+  await page.click("#tab-keys");
+  await page.fill("#key-label", "Blue Team Key");
+  await page.locator("#keys-team-select").selectOption({ index: 1 });
+  await page.click("#key-gen-btn");
+  await expect(page.locator("#keys-list")).toContainText("Team: Blue Team Vault (owner)");
+
+  await page.click("#tab-crypto");
+  await page.locator("#vault-scope-select").selectOption({ index: 1 });
+  await page.locator("#vault-key-select").selectOption({ index: 1 });
+  await page.fill("#password", "team-shared-pass-2026");
+  await page.click("#gen-salt-btn");
+  await page.fill("#save-label", "Blue Runbook");
+  await page.fill("#input", "Blue Team shared secret text");
+  await page.click("#enc-btn");
+  await expect(page.locator("#status")).toContainText('saved entry "Blue Runbook"');
+
+  // Switch active organization via header Org Switcher -> default teams vanish cleanly in new org
+  await page.selectOption("#org-switcher", "org-sec");
+  await expect(page.locator("#active-org-pill")).toContainText("Security Division");
+  await page.click("#tab-teams");
+  await expect(page.locator("#teams-list")).toContainText("No Team Vaults yet");
+
+  // Open User Guide tab and verify Process Flows & Role Matrix render
+  await page.click("#tab-guide");
+  await expect(page.locator("#guide-flows-container")).toContainText("1. Sign-In & Multi-Org Workspace Switching");
+  await expect(page.locator("#guide-flows-container")).toContainText("6. Email Magic-Link Sharing Flow");
+  await expect(page.locator("#guide-roles-tbody")).toContainText("vault-org-admin");
+  await aliceCtx.close();
+
+  // 2. Bob signs into "default" org and sees the shared Blue Team entry
+  const bobCtx = await browser.newContext();
+  let bobCurrent = bob;
+  await attachBlocksRoutes(bobCtx, state, () => bobCurrent, (u) => { bobCurrent = u; });
+  const bobPage = await bobCtx.newPage();
+  await bobPage.goto(serverHandle.baseUrl);
+  await bobPage.click("#sso-login-btn");
+  await bobPage.click("#tab-storage");
+  await expect(bobPage.locator("#entries-list")).toContainText("Blue Runbook");
+  await expect(bobPage.locator("#entries-list")).toContainText("Team: Blue Team Vault (editor)");
+  await bobCtx.close();
 });

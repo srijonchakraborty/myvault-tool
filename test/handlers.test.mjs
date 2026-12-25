@@ -306,4 +306,123 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
       );
     });
   });
+
+  it("runs vault-teams lifecycle, role hierarchy (owner/editor/viewer), and cross-org isolation", async () => {
+    const state = createInMemoryPlatformState();
+    const alice = { userId: "alice-1", email: "alice@example.com", displayName: "Alice", organizationId: "default" };
+    const bob = { userId: "bob-2", email: "bob@example.com", displayName: "Bob", organizationId: "default" };
+    const eve = { userId: "eve-3", email: "eve@example.com", displayName: "Eve", organizationId: "default" };
+    const bobOtherOrg = { ...bob, organizationId: "org-acme" };
+
+    // 1. Alice creates a team vault in "default" org and adds Bob (editor) + Eve (viewer)
+    const createdTeam = await handlers["vault-teams"](
+      { action: "create", name: "Security Ops", description: "Shared PQC keys and runbooks", visibility: "private" },
+      state.makeContext(alice)
+    );
+    const teamId = createdTeam.team.id;
+    assert.equal(createdTeam.team.myRole, "owner");
+
+    await handlers["vault-teams"](
+      { action: "members/add", teamId, email: "bob@example.com", role: "editor" },
+      state.makeContext(alice)
+    );
+    const withEve = await handlers["vault-teams"](
+      { action: "members/add", teamId, email: "eve@example.com", role: "viewer" },
+      state.makeContext(alice)
+    );
+    assert.equal(withEve.members.length, 3);
+
+    // Directory lookup returns org users without secrets
+    const dir = await handlers["vault-teams"]({ action: "directory" }, state.makeContext(alice));
+    assert.equal(dir.available, true);
+    assert.ok(dir.users.some((u) => u.email === "bob@example.com"));
+
+    // 2. Alice generates a team keypair, Bob (editor) encrypts an entry + file under the team
+    const teamKp = await handlers["vault-keys"](
+      { action: "generate", label: "SecOps Team Key", teamId },
+      state.makeContext(alice)
+    );
+    assert.equal(teamKp.item.teamId, teamId);
+
+    const salt = (await handlers["vault-salt"]({}, state.makeContext(bob))).salt;
+    const teamEntry = await handlers["vault-encrypt"](
+      {
+        plaintext: "team-secret-runbook",
+        saveLabel: "Incident Runbook",
+        password: "team-password-2026",
+        salt,
+        keyPairId: teamKp.item.id,
+        teamId,
+      },
+      state.makeContext(bob)
+    );
+    assert.equal(teamEntry.saved, true);
+
+    await withStorageFetchMock(state, async () => {
+      const teamFile = await handlers["vault-encrypt"](
+        {
+          fileBase64: Buffer.from("team-backup-payload").toString("base64"),
+          fileName: "keys-backup.txt",
+          saveToStorage: true,
+          password: "team-password-2026",
+          salt,
+          keyPairId: teamKp.item.id,
+          teamId,
+        },
+        state.makeContext(bob)
+      );
+      assert.equal(teamFile.vaultFile.teamId, teamId);
+
+      // 3. Eve (viewer) can decrypt team entry/file after MFA, but CANNOT encrypt/share/export/delete
+      const decTok = await mintStepUp(state, eve, "vault_decrypt", teamEntry.entry.id);
+      const eveDec = await handlers["vault-decrypt"](
+        { entryId: teamEntry.entry.id, keyPairId: teamKp.item.id, stepUpToken: decTok, password: "team-password-2026", salt },
+        state.makeContext(eve)
+      );
+      assert.equal(eveDec.plaintext, "team-secret-runbook");
+
+      const dlTok = await mintStepUp(state, eve, "file_download", teamFile.vaultFile.id);
+      const eveDl = await handlers["vault-files"](
+        { action: "download", vaultFileId: teamFile.vaultFile.id, stepUpToken: dlTok },
+        state.makeContext(eve)
+      );
+      assert.ok(eveDl.encryptedBase64.length > 20);
+
+      await assert.rejects(
+        () => handlers["vault-encrypt"]({ plaintext: "x", saveLabel: "Fail", password: "team-password-2026", salt, keyPairId: teamKp.item.id, teamId }, state.makeContext(eve)),
+        (e) => e.code === "VAULT_TEAM_ROLE_DENIED"
+      );
+      await assert.rejects(
+        () => handlers["vault-entries"]({ action: "delete", entryId: teamEntry.entry.id }, state.makeContext(bob)),
+        (e) => e.code === "VAULT_TEAM_ROLE_DENIED"
+      );
+      const shareTok = await mintStepUp(state, eve, "share_create", teamEntry.entry.id);
+      await assert.rejects(
+        () => handlers["vault-share"](
+          { action: "create", resourceType: "entry", resourceId: teamEntry.entry.id, recipientEmail: "alice@example.com", sendEmail: false, stepUpToken: shareTok },
+          state.makeContext(eve)
+        ),
+        (e) => e.code === "VAULT_TEAM_ROLE_DENIED"
+      );
+
+      // 4. Cross-organization isolation: Bob in "org-acme" cannot see "default" org teams, keys, entries, or files
+      assert.equal((await handlers["vault-teams"]({ action: "list" }, state.makeContext(bobOtherOrg))).teams.length, 0);
+      assert.equal((await handlers["vault-entries"]({ action: "list" }, state.makeContext(bobOtherOrg))).items.length, 0);
+      assert.equal((await handlers["vault-keys"]({ action: "list" }, state.makeContext(bobOtherOrg))).items.length, 0);
+      await assert.rejects(
+        () => handlers["vault-teams"]({ action: "get", teamId }, state.makeContext(bobOtherOrg)),
+        (e) => e.code === "VAULT_NOT_FOUND"
+      );
+    });
+
+    // 5. Last-owner guard: Alice cannot demote or remove herself as the sole remaining owner
+    await assert.rejects(
+      () => handlers["vault-teams"]({ action: "members/role", teamId, userId: "alice-1", role: "viewer" }, state.makeContext(alice)),
+      (e) => e.code === "VAULT_LAST_OWNER"
+    );
+    await assert.rejects(
+      () => handlers["vault-teams"]({ action: "members/remove", teamId, userId: "alice-1" }, state.makeContext(alice)),
+      (e) => e.code === "VAULT_LAST_OWNER"
+    );
+  });
 });

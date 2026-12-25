@@ -111,9 +111,9 @@ describe("Mr. Vault security & platform guardrails (mr-vault)", () => {
     }
   });
 
-  it("G-06 [Owner-Only Data Gateway RLS]: enforces Custom (3) owner-only RLS on all Vault* Data Gateway schemas", () => {
+  it("G-06 [Owner & Team-Scoped Data Gateway RLS]: enforces Custom (3) RLS on all Vault* Data Gateway schemas", () => {
     const rules = JSON.parse(fs.readFileSync("blocks/data/rules.json", "utf8"));
-    const schemas = ["VaultEntry", "VaultKeyPair", "VaultFile", "VaultShareLink", "VaultAuditLog"];
+    const schemas = ["VaultEntry", "VaultKeyPair", "VaultFile", "VaultShareLink", "VaultAuditLog", "VaultTeam", "VaultTeamMember"];
     for (const schemaName of schemas) {
       for (const op of [0, 1, 2, 3]) {
         const entry = rules.security.find((s) => s.schemaName === schemaName && s.operation === op);

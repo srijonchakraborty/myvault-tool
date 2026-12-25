@@ -42,6 +42,7 @@ import {
   extractSingleItem,
 } from "@lib/storage";
 import { resolveSafeAppOrigin, validateResourceId } from "@lib/validation";
+import { authorizeVaultResource, normalizeOrgId } from "@lib/teams";
 
 const encoder = new TextEncoder();
 const MAIL_TEMPLATE_PURPOSE = "VaultMagicShareLink";
@@ -57,12 +58,12 @@ async function loadOwnerResourceForShare(
     const entriesCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultEntry");
     const rec = extractSingleItem(
       await entriesCol.get(resourceId, {
-        fields: ["label", "encryption", "keyFingerprint", "ownerUserId"],
+        fields: ["label", "encryption", "keyFingerprint", "ownerUserId", "teamId", "orgId", "OrganizationId"],
       }),
       "VaultEntry"
     );
     if (!rec) ctx.throwError(404, "VAULT_NOT_FOUND", "Saved entry not found.");
-    assertOwner(ctx, rec.ownerUserId, user.userId, "Entry");
+    const authz = await authorizeVaultResource(ctx, rec, user, "Entry", "editor");
     const payloadBytes = fromBase64(String(rec.encryption || ""));
     return {
       resourceLabel: String(rec.label || "Encrypted Text"),
@@ -70,6 +71,8 @@ async function loadOwnerResourceForShare(
       mimeType: "text/plain; charset=utf-8",
       sizeBytes: payloadBytes.byteLength,
       keyFingerprint: String(rec.keyFingerprint || ""),
+      teamId: authz.teamId,
+      orgId: authz.orgId,
       payloadBytes,
     };
   }
@@ -87,12 +90,15 @@ async function loadOwnerResourceForShare(
         "keyFingerprint",
         "configurationName",
         "ownerUserId",
+        "teamId",
+        "orgId",
+        "OrganizationId",
       ],
     }),
     "VaultFile"
   );
   if (!rec) ctx.throwError(404, "VAULT_NOT_FOUND", "Encrypted file not found.");
-  assertOwner(ctx, rec.ownerUserId, user.userId, "File");
+  const authz = await authorizeVaultResource(ctx, rec, user, "File", "editor");
   const resourceLabel = String(rec.originalFileName || "Encrypted File");
   const payloadBytes = await downloadPrivateVaultFileBytes(
     ctx,
@@ -110,6 +116,8 @@ async function loadOwnerResourceForShare(
     mimeType: String(rec.mimeType || "application/octet-stream"),
     sizeBytes: Number(rec.sizeBytes || 0),
     keyFingerprint: String(rec.keyFingerprint || ""),
+    teamId: authz.teamId,
+    orgId: authz.orgId,
     payloadBytes,
   };
 }
@@ -286,6 +294,8 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
         maxUses,
         status: "active",
         ownerUserId: user.userId,
+        teamId: loaded.teamId,
+        orgId: normalizeOrgId(loaded.orgId),
         createdAt: nowIso,
       });
       gatewayItemId = extractCreatedId(createdGw);
@@ -298,6 +308,8 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
       gatewayItemId,
       tokenHash,
       ownerUserId: user.userId,
+      teamId: loaded.teamId,
+      orgId: normalizeOrgId(loaded.orgId),
       senderDisplayName,
       recipientEmail,
       resourceType,
@@ -330,6 +342,8 @@ async function handleCreateShare(ctx: FnContext, user: AuthenticatedUser, input:
       mfaVerified: isMfaStepUpEnabled(ctx),
       reason: `type=${resourceType};emailSent=${String(mailOutcome.emailSent)}`,
       actorUserId: user.userId,
+      teamId: loaded.teamId,
+      orgId: normalizeOrgId(loaded.orgId),
     });
 
     return {

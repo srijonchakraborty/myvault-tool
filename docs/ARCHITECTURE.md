@@ -9,9 +9,9 @@ flowchart TB
   Mail["SELISE Blocks Mail\nVaultMagicShareLink Template"]
   FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + MFA Guard + Magic Share"]
   Secrets["Blocks Secrets\nVAULT_KEY_ENCRYPTION_MASTER_KEY\nVAULT_MFA_GRANT_SECRET"]
-  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
-  Gateway["Blocks Data Gateway (Owner-Only RLS)\nVaultEntry | VaultKeyPair | VaultFile\nVaultShareLink | VaultAuditLog"]
-  Storage["Blocks Data Storage (Azure, Private)\nCreator-only, no parent inheritance\nEncrypted .vault files"]
+  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes | mr_vault_team_members\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
+  Gateway["Blocks Data Gateway (Custom RLS)\nVaultEntry | VaultKeyPair | VaultFile\nVaultShareLink | VaultTeam | VaultTeamMember | VaultAuditLog"]
+  Storage["Blocks Data Storage (Azure, Private)\nPersonal (Creator-only) & Team ACL Dirs\nEncrypted .vault files"]
 
   Browser -->|"1. Hosted OIDC + MFA Login"| IAM
   Browser -->|"2. blocksClient.logic.functions.call()"| FnApp
@@ -39,11 +39,14 @@ flowchart TB
 4. **Backend-only Function DB (`ctx.db`):**
    - Completely unreachable directly from browsers or GraphQL.
    - Stores `mr_vault_key_envelopes`, `mr_vault_mfa_challenges`, `mr_vault_mfa_grants` (hashed single-use `jti`), `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ chunks).
-5. **Blocks Data Gateway (owner-only RLS):**
-   - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) matching `CreatedBy == UserId`.
+5. **Blocks Data Gateway (owner & team-scoped RLS):**
+   - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultTeam`, `VaultTeamMember`, and `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) using `CreatedBy == UserId` and `EXISTS_IN VaultTeamMember` rules plus organization scoping (`orgId`).
    - Never holds plaintext passwords, salts, raw private keys, raw magic tokens, or wrapped envelopes.
 6. **Blocks Data Storage (private object tree):**
-   - Stores only `VLTQ`-encrypted binary `.vault` files (`accessModifier: "Private"`, `objectAccessLevel: "Creator"`, `inheritsParentAccess: false`).
+   - Personal `.vault` files use `accessModifier: "Private"`, `objectAccessLevel: "Creator"`, `inheritsParentAccess: false`.
+   - Team `.vault` files live in dedicated private team directories (`mr-vault-team-<teamId>`) with explicit `User` ACL synchronization (`objects.grantAccess`) for active team members only.
+
+For complete visual end-to-end diagrams covering all 9 project flows (SSO + Org Switcher, Org/RBAC Provisioning, Team ACLs, Keypair Lifecycle, VLTQ, MFA Step-Up, Magic-Link Sharing, Audit, Verification/Deploy), see [PROCESS_FLOWS.md](./PROCESS_FLOWS.md).
 
 ## VLTQ Encryption & Decryption Format
 
@@ -135,11 +138,13 @@ sequenceDiagram
 
 | Schema | Collection | Purpose | RLS |
 |---|---|---|---|
-| `VaultEntry` | `VaultEntries` | Salt-free `VLTQ` ciphertext entries (text) | Owner-only READ/WRITE/EDIT/DELETE |
-| `VaultKeyPair` | `VaultKeyPairs` | Public key JSON, fingerprint, status, `envelopeRef` | Owner-only READ/WRITE/EDIT/DELETE |
-| `VaultFile` | `VaultFiles` | Metadata for encrypted `.vault` files in Data Storage | Owner-only READ/WRITE/EDIT/DELETE |
-| `VaultShareLink` | `VaultShareLinks` | Owner index of email magic-link shares (no raw tokens/secrets) | Owner-only READ/WRITE/EDIT/DELETE |
-| `VaultAuditLog` | `VaultAuditLogs` | Append-only audit trail (redacted, no secrets) | Owner-only READ, signed-in WRITE, no EDIT/DELETE |
+| `VaultEntry` | `VaultEntries` | Salt-free `VLTQ` ciphertext entries (personal or team `teamId`) | Owner or active Team READ; EDIT (`owner`/`editor`); DELETE (`owner`) |
+| `VaultKeyPair` | `VaultKeyPairs` | Public key JSON, fingerprint, status, `envelopeRef`, `teamId`, `orgId` | Owner or active Team READ; EDIT/DELETE (`owner`) |
+| `VaultFile` | `VaultFiles` | Metadata for encrypted `.vault` files in Data Storage | Owner or active Team READ; EDIT (`owner`/`editor`); DELETE (`owner`) |
+| `VaultShareLink` | `VaultShareLinks` | Owner/team index of email magic-link shares (no raw tokens/secrets) | Owner or active Team READ; EDIT (`owner`/`editor`); DELETE (`owner`) |
+| `VaultTeam` | `VaultTeams` | Organization-scoped Team Vaults (`orgId`, `memberUserIds`, `visibility`) | Creator or active Member READ; EDIT/DELETE (`owner`) |
+| `VaultTeamMember` | `VaultTeamMembers` | Per-team member roster (`owner` \| `editor` \| `viewer`) | Self, Creator, or Team Owner READ/EDIT/DELETE |
+| `VaultAuditLog` | `VaultAuditLogs` | Append-only audit trail (redacted, `teamId`, `orgId`, no secrets) | Owner/Team READ, signed-in WRITE, EDIT/DELETE explicitly denied |
 
 ## Blocks Functions Inventory
 
@@ -147,10 +152,11 @@ sequenceDiagram
 |---|---|---|---|---|
 | `vault-salt` | `POST /vault/salt/generate` | `signed-in` | default | No (CSPRNG helper) |
 | `vault-mfa` | `POST /vault/mfa/status`, `POST /vault/mfa/challenge`, `POST /vault/mfa/verify` | `signed-in` | default | Issues grants |
-| `vault-keys` | `POST /vault/keys/list`, `POST /vault/keys/generate`, `POST /vault/keys/import`, `POST /vault/keys/revoke`, `POST /vault/keys/export` | `signed-in` | 1 MiB | Required for `export` (`key_export`) |
+| `vault-keys` | `POST /vault/keys/list`, `generate`, `import`, `revoke`, `export` | `signed-in` | 1 MiB | Required for `export` (`key_export`) |
 | `vault-encrypt` | `POST /vault/encrypt` | `signed-in` | 10 MiB | No (encrypt-only; uses public key) |
 | `vault-decrypt` | `POST /vault/decrypt` | `signed-in` | 10 MiB | Required when using stored `entryId`, `fileId`, or `keyPairId` (`vault_decrypt`) |
-| `vault-entries` | `POST /vault/entries/list`, `POST /vault/entries/get`, `POST /vault/entries/delete` | `signed-in` | 2 MiB | Required for `get` (`entry_access`) |
-| `vault-files` | `POST /vault/files/list`, `POST /vault/files/upload`, `POST /vault/files/download`, `POST /vault/files/delete` | `signed-in` | 10 MiB | Required for `download` (`file_download`) |
-| `vault-share` | `POST /vault/share/create`, `POST /vault/share/list`, `POST /vault/share/inspect`, `POST /vault/share/claim`, `POST /vault/share/revoke` | `signed-in` | 10 MiB | Required for `create` (`share_create`) and `claim` (`share_claim`) |
-| `vault-audit` | `POST /vault/audit/list` | `signed-in` | default | No (own metadata only) |
+| `vault-entries` | `POST /vault/entries/list`, `get`, `delete` | `signed-in` | 2 MiB | Required for `get` (`entry_access`) |
+| `vault-files` | `POST /vault/files/list`, `upload`, `download`, `delete` | `signed-in` | 10 MiB | Required for `download` (`file_download`) |
+| `vault-share` | `POST /vault/share/create`, `list`, `inspect`, `claim`, `revoke` | `signed-in` | 10 MiB | Required for `create` (`share_create`) and `claim` (`share_claim`) |
+| `vault-teams` | `POST /vault/teams/list`, `get`, `create`, `update`, `archive`, `members/*`, `directory` | `signed-in` | 1 MiB | Role-gated (`owner` / `editor` / `viewer`) |
+| `vault-audit` | `POST /vault/audit/list` | `signed-in` | default | No (own + team metadata only) |

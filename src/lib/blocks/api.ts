@@ -21,6 +21,10 @@ export interface KeyPairSummary {
   hasPassphraseLayer: boolean;
   kekId: string;
   status: string;
+  teamId?: string;
+  teamName?: string;
+  myRole?: "owner" | "editor" | "viewer";
+  ownerUserId?: string;
   createdAt: string;
 }
 
@@ -31,6 +35,10 @@ export interface EntrySummary {
   suite: string;
   keyPairId: string;
   keyFingerprint: string;
+  teamId?: string;
+  teamName?: string;
+  myRole?: "owner" | "editor" | "viewer";
+  ownerUserId?: string;
   encryptedAt: string;
 }
 
@@ -51,6 +59,10 @@ export interface VaultFileSummary {
   suite: string;
   keyPairId: string;
   keyFingerprint: string;
+  teamId?: string;
+  teamName?: string;
+  myRole?: "owner" | "editor" | "viewer";
+  ownerUserId?: string;
   uploadedAt: string;
 }
 
@@ -63,7 +75,50 @@ export interface AuditLogItem {
   mfaVerified: boolean;
   reason: string;
   requestId: string;
+  actorUserId?: string;
+  teamId?: string;
+  teamName?: string;
   occurredAt: string;
+}
+
+export type TeamRole = "owner" | "editor" | "viewer";
+
+export interface VaultTeamSummary {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  orgId: string;
+  visibility: "private" | "org";
+  status: string;
+  ownerUserId: string;
+  memberUserIds: string[];
+  memberCount: number;
+  myRole: TeamRole;
+  createdAt: string;
+}
+
+export interface VaultTeamMemberSummary {
+  id: string;
+  teamId: string;
+  teamName: string;
+  orgId: string;
+  userId: string;
+  email: string;
+  displayName: string;
+  role: TeamRole;
+  status: string;
+  addedByUserId: string;
+  joinedAt: string;
+}
+
+export interface TeamDirectoryUser {
+  userId: string;
+  email: string;
+  displayName: string;
+  active: boolean;
+  accountState: string;
+  roles: string[];
 }
 
 export interface ShareLinkSummary {
@@ -230,13 +285,14 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       return callFn("vault/mfa/verify", { action: "verify", ...params }, writeOpts);
     },
 
-    listKeys(): Promise<{ items: KeyPairSummary[] }> {
-      return callFn("vault/keys/list", { action: "list" }, readOpts);
+    listKeys(teamId = ""): Promise<{ items: KeyPairSummary[] }> {
+      return callFn("vault/keys/list", { action: "list", teamId }, readOpts);
     },
 
     generateKeyPair(params: {
       label: string;
       passphrase?: string;
+      teamId?: string;
     }): Promise<{ item: KeyPairSummary }> {
       return callFn("vault/keys/generate", { action: "generate", ...params }, writeOpts);
     },
@@ -246,6 +302,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       publicKeyJson: string;
       secretKeyJson: string;
       passphrase?: string;
+      teamId?: string;
     }): Promise<{ item: KeyPairSummary }> {
       return callFn("vault/keys/import", { action: "import", ...params }, writeOpts);
     },
@@ -273,6 +330,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       salt: string;
       keyPairId?: string;
       publicKeyJson?: string;
+      teamId?: string;
     }): Promise<Record<string, unknown>> {
       return callFn("vault/encrypt", params, writeOpts);
     },
@@ -293,8 +351,8 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       return callFn("vault/decrypt", params, writeOpts);
     },
 
-    listEntries(query = ""): Promise<{ items: EntrySummary[] }> {
-      return callFn("vault/entries/list", { action: "list", query }, readOpts);
+    listEntries(query = "", teamId = ""): Promise<{ items: EntrySummary[] }> {
+      return callFn("vault/entries/list", { action: "list", query, teamId }, readOpts);
     },
 
     getEntry(entryId: string, stepUpToken: string): Promise<{ item: EntryDetail }> {
@@ -305,8 +363,8 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       return callFn("vault/entries/delete", { action: "delete", entryId }, writeOpts);
     },
 
-    listFiles(query = ""): Promise<{ items: VaultFileSummary[] }> {
-      return callFn("vault/files/list", { action: "list", query }, readOpts);
+    listFiles(query = "", teamId = ""): Promise<{ items: VaultFileSummary[] }> {
+      return callFn("vault/files/list", { action: "list", query, teamId }, readOpts);
     },
 
     uploadEncryptedFile(params: {
@@ -316,6 +374,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       encryptedBase64: string;
       keyPairId?: string;
       keyFingerprint?: string;
+      teamId?: string;
     }): Promise<{ item: VaultFileSummary }> {
       return callFn("vault/files/upload", { action: "upload", ...params }, writeOpts);
     },
@@ -333,8 +392,65 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       return callFn("vault/files/delete", { action: "delete", vaultFileId }, writeOpts);
     },
 
-    listAudit(): Promise<{ items: AuditLogItem[] }> {
-      return callFn("vault/audit/list", {}, readOpts);
+    listAudit(teamId = ""): Promise<{ items: AuditLogItem[] }> {
+      return callFn("vault/audit/list", { teamId }, readOpts);
+    },
+
+    listTeams(): Promise<{ orgId: string; teams: VaultTeamSummary[] }> {
+      return callFn("vault/teams/list", { action: "list" }, readOpts);
+    },
+
+    getTeam(teamId: string): Promise<{ team: VaultTeamSummary; members: VaultTeamMemberSummary[] }> {
+      return callFn("vault/teams/get", { action: "get", teamId }, readOpts);
+    },
+
+    createTeam(params: {
+      name: string;
+      description?: string;
+      visibility?: "private" | "org";
+    }): Promise<{ team: VaultTeamSummary; members: VaultTeamMemberSummary[] }> {
+      return callFn("vault/teams/create", { action: "create", ...params }, writeOpts);
+    },
+
+    updateTeam(params: {
+      teamId: string;
+      name?: string;
+      description?: string;
+      visibility?: "private" | "org";
+    }): Promise<{ team: VaultTeamSummary }> {
+      return callFn("vault/teams/update", { action: "update", ...params }, writeOpts);
+    },
+
+    archiveTeam(teamId: string): Promise<{ ok: boolean; id: string; status: string }> {
+      return callFn("vault/teams/archive", { action: "archive", teamId }, writeOpts);
+    },
+
+    addTeamMember(params: {
+      teamId: string;
+      email?: string;
+      userId?: string;
+      role: TeamRole;
+    }): Promise<{ team: VaultTeamSummary; members: VaultTeamMemberSummary[] }> {
+      return callFn("vault/teams/members/add", { action: "members/add", ...params }, writeOpts);
+    },
+
+    updateTeamMemberRole(params: {
+      teamId: string;
+      userId: string;
+      role: TeamRole;
+    }): Promise<{ team: VaultTeamSummary; members: VaultTeamMemberSummary[] }> {
+      return callFn("vault/teams/members/role", { action: "members/role", ...params }, writeOpts);
+    },
+
+    removeTeamMember(params: {
+      teamId: string;
+      userId?: string;
+    }): Promise<{ ok: boolean; team: VaultTeamSummary; members: VaultTeamMemberSummary[] }> {
+      return callFn("vault/teams/members/remove", { action: "members/remove", ...params }, writeOpts);
+    },
+
+    listTeamDirectory(search = ""): Promise<{ orgId: string; users: TeamDirectoryUser[]; available: boolean }> {
+      return callFn("vault/teams/directory", { action: "directory", search }, readOpts);
     },
 
     createShare(params: {

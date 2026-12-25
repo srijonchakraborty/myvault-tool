@@ -21,6 +21,7 @@ let zipMod;
 let shareMod;
 let authMod;
 let storageMod;
+let teamsMod;
 
 async function loadTsModule(relPath, outName) {
   const entry = path.resolve("functions-app/lib", relPath);
@@ -52,7 +53,7 @@ async function loadTsModule(relPath, outName) {
 
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-fn-test-"));
-  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod, authMod, storageMod] = await Promise.all([
+  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod, authMod, storageMod, teamsMod] = await Promise.all([
     loadTsModule("crypto.ts", "crypto.mjs"),
     loadTsModule("pqc.ts", "pqc.mjs"),
     loadTsModule("envelope.ts", "envelope.mjs"),
@@ -63,6 +64,7 @@ before(async () => {
     loadTsModule("share.ts", "share.mjs"),
     loadTsModule("auth.ts", "auth.mjs"),
     loadTsModule("storage.ts", "storage.mjs"),
+    loadTsModule("teams.ts", "teams.mjs"),
   ]);
 });
 
@@ -548,5 +550,42 @@ describe("complete library coverage (crypto, auth, validation, storage, mfa-guar
       }),
       (err) => err.code === "MFA_STEP_UP_REQUIRED"
     );
+  });
+
+  it("covers team authorization & org isolation helpers (functions-app/lib/teams.ts)", async () => {
+    const { createInMemoryPlatformState } = await import("./helpers/mock-fn-context.mjs");
+    assert.equal(teamsMod.normalizeOrgId("org-alpha"), "org-alpha");
+    assert.equal(teamsMod.normalizeOrgId(""), "default");
+    assert.equal(teamsMod.normalizeTeamRole("OWNER"), "owner");
+    assert.equal(teamsMod.normalizeTeamRole("unknown", "viewer"), "viewer");
+    assert.equal(teamsMod.validateTeamSlug("Incident Response Team!"), "incident-response-team");
+    assert.throws(() => teamsMod.validateTeamRoleInput("superadmin"));
+    assert.throws(() => teamsMod.validateTeamDescription("bad\x00desc"));
+    assert.equal(teamsMod.hasMinTeamRole("owner", "editor"), true);
+    assert.equal(teamsMod.hasMinTeamRole("viewer", "editor"), false);
+    assert.deepEqual(teamsMod.parseMemberIds(["u-1", "u-1", "u-2", ""]), ["u-1", "u-2"]);
+
+    const state = createInMemoryPlatformState();
+    const ctxAlice = state.makeContext({ userId: "alice-1", email: "alice@example.com", organizationId: "default" });
+    const ctxBob = state.makeContext({ userId: "bob-2", email: "bob@example.com", organizationId: "org-other" });
+
+    assert.throws(() => teamsMod.assertSameOrganization(ctxBob, "default", "org-other", "Entry"), (e) => e.code === "VAULT_NOT_FOUND");
+    const created = await teamsMod.createTeamWithOwner(ctxAlice, authMod.requireUser(ctxAlice), {
+      name: "Core Security",
+      description: "Org vault",
+      visibility: "private",
+    });
+    assert.equal(created.team.ownerUserId, "alice-1");
+    assert.equal(created.ownerMember.role, "owner");
+
+    const authz = await teamsMod.authorizeVaultResource(
+      ctxAlice,
+      { ownerUserId: "alice-1", teamId: created.team.id, orgId: "default" },
+      authMod.requireUser(ctxAlice),
+      "Entry",
+      "editor"
+    );
+    assert.equal(authz.isTeam, true);
+    assert.equal(authz.teamRole, "owner");
   });
 });

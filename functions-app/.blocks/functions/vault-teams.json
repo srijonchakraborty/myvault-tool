@@ -1,0 +1,19 @@
+{
+  "name": "Vault Teams Management",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/teams" },
+    { "method": "POST", "path": "/vault/teams/list" },
+    { "method": "POST", "path": "/vault/teams/get" },
+    { "method": "POST", "path": "/vault/teams/create" },
+    { "method": "POST", "path": "/vault/teams/update" },
+    { "method": "POST", "path": "/vault/teams/archive" },
+    { "method": "POST", "path": "/vault/teams/members/add" },
+    { "method": "POST", "path": "/vault/teams/members/role" },
+    { "method": "POST", "path": "/vault/teams/members/remove" },
+    { "method": "POST", "path": "/vault/teams/directory" }
+  ],
+  "bodyLimitBytes": 1048576,
+  "tags": ["vault", "teams", "orgs", "iam"]
+}

@@ -2,7 +2,6 @@ import { writeAuditEvent } from "@lib/audit";
 import {
   SECRET_MASTER_KEK,
   asInputObject,
-  assertOwner,
   getRequiredSecretBytes,
   requireUser,
   resolveAction,
@@ -33,10 +32,21 @@ import {
   extractItems,
   extractSingleItem,
 } from "@lib/storage";
+import {
+  authorizeVaultResource,
+  listUserActiveTeamMap,
+  normalizeOrgId,
+  requireTeamMembership,
+  type TeamRole,
+} from "@lib/teams";
 import { validateLabel, validateResourceId } from "@lib/validation";
 import { createZip } from "@lib/zip";
 
-function toPublicKeySummary(rec: Record<string, unknown>) {
+function toPublicKeySummary(
+  rec: Record<string, unknown>,
+  teamInfo?: { name: string; myRole: TeamRole }
+) {
+  const teamId = typeof rec.teamId === "string" ? rec.teamId.trim() : "";
   return {
     id: extractItemId(rec),
     label: String(rec.label || ""),
@@ -47,6 +57,10 @@ function toPublicKeySummary(rec: Record<string, unknown>) {
     hasPassphraseLayer: Boolean(rec.hasPassphraseLayer),
     kekId: String(rec.kekId || CURRENT_KEK_ID),
     status: String(rec.status || "active"),
+    teamId,
+    teamName: teamInfo?.name || "",
+    myRole: teamInfo?.myRole || "owner",
+    ownerUserId: String(rec.ownerUserId || ""),
     createdAt: String(rec.createdAt || rec.CreatedDate || ""),
   };
 }
@@ -56,31 +70,53 @@ export default async function (rawInput: unknown, ctx: FnContext) {
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
   const keysCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultKeyPair");
+  const callerOrg = normalizeOrgId(user.organizationId);
 
   if (action === "list") {
-    const res = await keysCol.list({
-      pageNo: 1,
-      pageSize: 100,
-      fields: [
-        "label",
-        "suite",
-        "version",
-        "keyFingerprint",
-        "publicKeyJson",
-        "hasPassphraseLayer",
-        "kekId",
-        "status",
-        "ownerUserId",
-        "createdAt",
-      ],
-    });
+    const filterTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
+    const [res, teamMap] = await Promise.all([
+      keysCol.list({
+        pageNo: 1,
+        pageSize: 100,
+        fields: [
+          "label",
+          "suite",
+          "version",
+          "keyFingerprint",
+          "publicKeyJson",
+          "hasPassphraseLayer",
+          "kekId",
+          "status",
+          "ownerUserId",
+          "teamId",
+          "orgId",
+          "OrganizationId",
+          "createdAt",
+        ],
+      }),
+      listUserActiveTeamMap(ctx, user),
+    ]);
+
     const items = extractItems(res, "VaultKeyPair")
-      .filter((rec) => rec.ownerUserId === user.userId)
-      .map(toPublicKeySummary);
+      .filter((rec) => normalizeOrgId(rec.orgId ?? rec.OrganizationId) === callerOrg)
+      .filter((rec) => {
+        const tid = typeof rec.teamId === "string" ? rec.teamId.trim() : "";
+        if (filterTeamId === "__personal__") return !tid && rec.ownerUserId === user.userId;
+        if (filterTeamId) return tid === filterTeamId && teamMap.has(tid);
+        return tid ? teamMap.has(tid) : rec.ownerUserId === user.userId;
+      })
+      .map((rec) => {
+        const tid = typeof rec.teamId === "string" ? rec.teamId.trim() : "";
+        const team = tid ? teamMap.get(tid) : undefined;
+        return toPublicKeySummary(rec, team ? { name: team.name, myRole: team.myRole } : undefined);
+      });
     return { items };
   }
 
   if (action === "generate" || action === "import") {
+    const requestedTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
+    const targetTeam = requestedTeamId ? await requireTeamMembership(ctx, user, requestedTeamId, "editor") : null;
+
     let label = "";
     try {
       label = validateLabel(input.label);
@@ -131,6 +167,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         kekId: CURRENT_KEK_ID,
         status: "active",
         ownerUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
         createdAt: nowIso,
       });
       createdId = extractCreatedId(createRes);
@@ -150,6 +188,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
 
       await ctx.db.collection(KEY_ENVELOPES_COLLECTION).insertOne({
         ...envelope,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
         createdAt: nowIso,
       });
 
@@ -161,6 +201,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         mfaVerified: false,
         reason: `fp=${keyFingerprint.slice(0, 12)}`,
         actorUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
       });
 
       return {
@@ -174,6 +216,10 @@ export default async function (rawInput: unknown, ctx: FnContext) {
           hasPassphraseLayer: Boolean(passphrase),
           kekId: CURRENT_KEK_ID,
           status: "active",
+          teamId: targetTeam?.id || "",
+          teamName: targetTeam?.name || "",
+          myRole: targetTeam?.myRole || "owner",
+          ownerUserId: user.userId,
           createdAt: nowIso,
         },
       };
@@ -193,6 +239,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         mfaVerified: false,
         reason: err instanceof Error ? err.message : "keystore_write_failed",
         actorUserId: user.userId,
+        teamId: targetTeam?.id || "",
+        orgId: callerOrg,
       });
       ctx.throwError(500, "VAULT_KEYSTORE_ERROR", err instanceof Error ? err.message : "Could not store keypair.");
     } finally {
@@ -209,13 +257,13 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       ctx.throwError(400, "VAULT_ID_INVALID", err instanceof Error ? err.message : "Invalid keyPair ID.");
     }
     const existingRaw = await keysCol.get(keyPairId, {
-      fields: ["ownerUserId", "status", "label", "keyFingerprint"],
+      fields: ["ownerUserId", "status", "label", "keyFingerprint", "teamId", "orgId", "OrganizationId"],
     });
     const rec = extractSingleItem(existingRaw, "VaultKeyPair");
     if (!rec) {
       ctx.throwError(404, "VAULT_NOT_FOUND", "Keypair not found.");
     }
-    assertOwner(ctx, rec.ownerUserId, user.userId, "Keypair");
+    const authz = await authorizeVaultResource(ctx, rec, user, "Keypair", "owner");
     await keysCol.update(keyPairId, { status: "revoked" });
     await writeAuditEvent(ctx, {
       action: "key_revoke",
@@ -224,6 +272,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
       resourceId: keyPairId,
       mfaVerified: false,
       actorUserId: user.userId,
+      teamId: authz.teamId,
+      orgId: authz.orgId,
     });
     return { ok: true, id: keyPairId, status: "revoked" };
   }
@@ -246,30 +296,45 @@ export default async function (rawInput: unknown, ctx: FnContext) {
     });
 
     const existingRaw = await keysCol.get(keyPairId, {
-      fields: ["label", "publicKeyJson", "envelopeRef", "ownerUserId", "keyFingerprint", "hasPassphraseLayer"],
+      fields: [
+        "label",
+        "publicKeyJson",
+        "envelopeRef",
+        "ownerUserId",
+        "keyFingerprint",
+        "hasPassphraseLayer",
+        "teamId",
+        "orgId",
+        "OrganizationId",
+      ],
     });
     const rec = extractSingleItem(existingRaw, "VaultKeyPair");
     if (!rec) {
       ctx.throwError(404, "VAULT_NOT_FOUND", "Keypair not found.");
     }
-    assertOwner(ctx, rec.ownerUserId, user.userId, "Keypair");
+    const authz = await authorizeVaultResource(ctx, rec, user, "Keypair", "owner");
 
     const envelopeRef = String(rec.envelopeRef || "");
     const envelopeDoc = await ctx.db
       .collection(KEY_ENVELOPES_COLLECTION)
-      .findOne({ envelopeRef: ctx.db.safe(envelopeRef), keyPairId: ctx.db.safe(keyPairId), ownerUserId: user.userId });
-    if (!envelopeDoc) {
+      .findOne({
+        envelopeRef: ctx.db.safe(envelopeRef),
+        keyPairId: ctx.db.safe(keyPairId),
+        ...(authz.isTeam ? {} : { ownerUserId: user.userId }),
+      });
+    if (!envelopeDoc || String(envelopeDoc.teamId || "") !== authz.teamId) {
       ctx.throwError(404, "VAULT_ENVELOPE_MISSING", "Encrypted private key envelope not found.");
     }
 
     const kekBytes = await getRequiredSecretBytes(ctx, SECRET_MASTER_KEK, 32);
     const passphrase = typeof input.passphrase === "string" ? input.passphrase : undefined;
+    const sealingOwnerUserId = String(envelopeDoc.ownerUserId || rec.ownerUserId || user.userId);
     let secretKey: Uint8Array<ArrayBuffer> | null = null;
     try {
       secretKey = await openPrivateKey(
         envelopeDoc as unknown as PrivateKeyEnvelope,
         toBase64(kekBytes),
-        user.userId,
+        sealingOwnerUserId,
         passphrase
       );
       const pubJson = String(rec.publicKeyJson || "");
@@ -286,6 +351,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         resourceId: keyPairId,
         mfaVerified: true,
         actorUserId: user.userId,
+        teamId: authz.teamId,
+        orgId: authz.orgId,
       });
       return {
         fileName: `${safeName}-keypair.zip`,
@@ -302,6 +369,8 @@ export default async function (rawInput: unknown, ctx: FnContext) {
         mfaVerified: true,
         reason: err instanceof Error ? err.message : "export_failed",
         actorUserId: user.userId,
+        teamId: authz.teamId,
+        orgId: authz.orgId,
       });
       ctx.throwError(400, "VAULT_KEY_EXPORT_FAILED", err instanceof Error ? err.message : "Could not export keypair.");
     } finally {

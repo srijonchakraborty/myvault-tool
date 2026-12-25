@@ -98,6 +98,12 @@ export function createInMemoryPlatformState(overrides = {}) {
   const gatewayDocs = new Map();
   const storageObjects = new Map();
   const storageDirs = new Map();
+  const dirGrants = new Map();
+  const iamUsers = overrides.iamUsers ?? [
+    { itemId: "alice-1", email: "alice@example.com", firstName: "Alice", lastName: "Vault", displayName: "Alice", active: true, accountState: "Active", roles: { default: ["vault-org-admin"] } },
+    { itemId: "bob-2", email: "bob@example.com", firstName: "Bob", lastName: "Member", displayName: "Bob", active: true, accountState: "Active", roles: { default: ["vault-member"] } },
+    { itemId: "eve-3", email: "eve@example.com", firstName: "Eve", lastName: "Viewer", displayName: "Eve", active: true, accountState: "Active", roles: { default: ["vault-viewer"] } },
+  ];
   const cacheCounters = new Map();
   const sentMails = [];
   const logs = [];
@@ -129,6 +135,8 @@ export function createInMemoryPlatformState(overrides = {}) {
     gatewayDocs,
     storageObjects,
     storageDirs,
+    dirGrants,
+    iamUsers,
     sentMails,
     logs,
     makeContext(user, options = {}) {
@@ -294,8 +302,28 @@ export function createInMemoryPlatformState(overrides = {}) {
                   email: caller.email,
                   userName: caller.userName,
                   displayName: caller.displayName,
+                  organizationId: caller.organizationId || "default",
+                  roles: caller.roles || [],
                 },
               };
+            },
+            users: {
+              async exists(email) {
+                const target = iamUsers.find((u) => String(u.email || "").toLowerCase() === String(email || "").toLowerCase());
+                return { userId: target?.itemId || null, organizationIds: target ? ["default"] : [] };
+              },
+              async get(id) {
+                const target = iamUsers.find((u) => u.itemId === id);
+                if (!target) throw new Error("User not found");
+                return { data: structuredClone(target) };
+              },
+              async list(req = {}) {
+                const q = String(req.search || "").trim().toLowerCase();
+                const list = q
+                  ? iamUsers.filter((u) => u.email.toLowerCase().includes(q) || (u.displayName || "").toLowerCase().includes(q))
+                  : iamUsers;
+                return { totalCount: list.length, data: structuredClone(list) };
+              },
             },
           },
           mfa: {
@@ -326,15 +354,58 @@ export function createInMemoryPlatformState(overrides = {}) {
           data: {
             collection(schemaName) {
               const map = getGwMap(schemaName);
+              const findActiveMembership = (teamId, uid) => {
+                if (!teamId) return null;
+                const members = [...getGwMap("VaultTeamMember").values()];
+                return members.find((m) => m.teamId === teamId && m.userId === uid && (m.status || "active") === "active") || null;
+              };
+              const canReadRecord = (rec) => {
+                if (!rec) return false;
+                if (rec.CreatedBy === callerId) return true;
+                if (schemaName === "VaultTeamMember") {
+                  if (rec.userId === callerId) return true;
+                  const t = getGwMap("VaultTeam").get(rec.teamId);
+                  return Boolean(t && t.ownerUserId === callerId);
+                }
+                const tid = schemaName === "VaultTeam" ? rec.ItemId : rec.teamId;
+                return Boolean(tid && findActiveMembership(tid, callerId));
+              };
+              const canEditRecord = (rec) => {
+                if (!rec) return false;
+                if (schemaName === "VaultAuditLog") return false;
+                if (rec.CreatedBy === callerId) return true;
+                if (schemaName === "VaultTeamMember") {
+                  if (rec.userId === callerId) return true;
+                  const t = getGwMap("VaultTeam").get(rec.teamId);
+                  return Boolean(t && t.ownerUserId === callerId);
+                }
+                const tid = schemaName === "VaultTeam" ? rec.ItemId : rec.teamId;
+                const mem = findActiveMembership(tid, callerId);
+                if (!mem) return false;
+                if (schemaName === "VaultTeam" || schemaName === "VaultKeyPair") return mem.role === "owner";
+                return mem.role === "owner" || mem.role === "editor";
+              };
+              const canDeleteRecord = (rec) => {
+                if (!rec) return false;
+                if (schemaName === "VaultAuditLog") return false;
+                if (rec.CreatedBy === callerId) return true;
+                if (schemaName === "VaultTeamMember") {
+                  if (rec.userId === callerId) return true;
+                  const t = getGwMap("VaultTeam").get(rec.teamId);
+                  return Boolean(t && t.ownerUserId === callerId);
+                }
+                const tid = schemaName === "VaultTeam" ? rec.ItemId : rec.teamId;
+                const mem = findActiveMembership(tid, callerId);
+                return Boolean(mem && mem.role === "owner");
+              };
               return {
                 async list() {
-                  // Enforce owner-only RLS for READ (Vault* schemas use CreatedBy == UserId)
-                  const items = [...map.values()].filter((rec) => rec.CreatedBy === callerId);
+                  const items = [...map.values()].filter(canReadRecord).map((r) => structuredClone(r));
                   return { data: { [`get${schemaName}s`]: { items } } };
                 },
                 async get(id) {
                   const rec = map.get(id);
-                  if (!rec || rec.CreatedBy !== callerId) return { data: { items: [] } };
+                  if (!rec || !canReadRecord(rec)) return { data: { items: [] } };
                   return { data: { items: [structuredClone(rec)] } };
                 },
                 async create(doc) {
@@ -344,6 +415,7 @@ export function createInMemoryPlatformState(overrides = {}) {
                     ItemId: itemId,
                     CreatedBy: callerId,
                     CreatedDate: new Date().toISOString(),
+                    OrganizationId: caller.organizationId || "default",
                     ...structuredClone(doc),
                   };
                   map.set(itemId, stored);
@@ -351,13 +423,13 @@ export function createInMemoryPlatformState(overrides = {}) {
                 },
                 async update(id, patch) {
                   const rec = map.get(id);
-                  if (!rec || rec.CreatedBy !== callerId) throw new Error("404");
+                  if (!rec || !canEditRecord(rec)) throw new Error("404");
                   Object.assign(rec, structuredClone(patch));
                   return { itemId: id, isSuccess: true };
                 },
                 async delete(id) {
                   const rec = map.get(id);
-                  if (!rec || rec.CreatedBy !== callerId) throw new Error("404");
+                  if (!rec || !canDeleteRecord(rec)) throw new Error("404");
                   map.delete(id);
                   return { isSuccess: true };
                 },
@@ -368,6 +440,11 @@ export function createInMemoryPlatformState(overrides = {}) {
                 return {
                   items: [...storageDirs.values()].map((d) => ({ ...d, type: "directory" })),
                 };
+              },
+              async grantAccess(req) {
+                if (!dirGrants.has(req.resourceId)) dirGrants.set(req.resourceId, new Set());
+                if (req.principalId) dirGrants.get(req.resourceId).add(req.principalId);
+                return { isSuccess: true };
               },
             },
             directories: {
@@ -385,6 +462,7 @@ export function createInMemoryPlatformState(overrides = {}) {
                   fileId,
                   fileVersionId,
                   ownerUserId: callerId,
+                  parentDirectoryId: req.parentDirectoryId || "",
                   accessModifier: req.accessModifier,
                   objectAccessLevel: req.objectAccessLevel,
                   inheritsParentAccess: req.inheritsParentAccess,
@@ -407,10 +485,13 @@ export function createInMemoryPlatformState(overrides = {}) {
               },
               async get(fileId) {
                 const obj = storageObjects.get(fileId);
-                if (!obj || obj.ownerUserId !== callerId || !obj.bytes) {
+                const dirAllowed =
+                  obj?.inheritsParentAccess &&
+                  obj.parentDirectoryId &&
+                  dirGrants.get(obj.parentDirectoryId)?.has(callerId);
+                if (!obj || (obj.ownerUserId !== callerId && !dirAllowed) || !obj.bytes) {
                   throw new Error("403 Forbidden or Not Found");
                 }
-                // Return a data/blob-style URL or test intercept URL; tests stub global fetch for https://storage.local/
                 return { downloadUrl: `https://storage.local/download/${fileId}` };
               },
               async delete({ fileId }) {

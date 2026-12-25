@@ -87,7 +87,30 @@ export function resolveAction(ctx: FnContext, input: Record<string, unknown>, de
   if (typeof input.action === "string" && input.action.trim()) {
     return input.action.trim().toLowerCase();
   }
-  if (last && !["vault-mfa", "vault-keys", "vault-entries", "vault-files", "vault-audit", "vault-salt", "vault-share", "mfa", "keys", "entries", "files", "audit", "salt", "share"].includes(last)) {
+  if (parts.length >= 2 && parts[parts.length - 2]?.toLowerCase() === "members") {
+    return `members/${last.toLowerCase()}`;
+  }
+  if (
+    last &&
+    ![
+      "vault-mfa",
+      "vault-keys",
+      "vault-entries",
+      "vault-files",
+      "vault-audit",
+      "vault-salt",
+      "vault-share",
+      "vault-teams",
+      "mfa",
+      "keys",
+      "entries",
+      "files",
+      "audit",
+      "salt",
+      "share",
+      "teams",
+    ].includes(last)
+  ) {
     return last.toLowerCase();
   }
   return defaultAction;

@@ -90,7 +90,11 @@ blocks data sync --dry-run --json
 blocks data sync --yes --json
 ```
 
-Syncs `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` with `accessLevel: 3` owner-only RLS.
+Syncs `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultTeam`, `VaultTeamMember`, and `VaultAuditLog` with `accessLevel: 3` Custom RLS.
+
+## Step 5b — Multi-Organization Policy & Custom RBAC Roles
+
+Tenant policy `isMultiOrgEnabled: true`, `consentForMultiOrgEnable: true`, `isOrgNameUniquenessEnabled: true`, `allowOrgCreationFromPortal: true` is configured, along with three least-privilege custom roles (`vault-org-admin`, `vault-member`, `vault-viewer`). Manage organizations and users via the **SELISE Blocks OS Portal**, `blocks iam organizations|users *` CLI (`--dry-run` -> `--yes`), or the in-app **Orgs & Teams** tab.
 
 ## Step 6 — Push & Deploy Blocks Functions
 
@@ -122,7 +126,7 @@ Syncs `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAud
 
 ## Step 7 — Create End Users & Verify Isolation
 
-Create two non-admin test users with role `clouduser` via `blocks iam users create` (with `--dry-run` first), sign into the app, enroll MFA, and verify:
+Create two non-admin test users with role `vault-member` or `vault-org-admin` (or `clouduser`) via `blocks iam users create` (with `--dry-run` first), sign into the app, enroll MFA, and verify:
 - User A cannot list, read, download, or delete User B's `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, or `VaultAuditLog`.
 - File download, stored entry fetch, stored decryption, keypair ZIP export, share creation, and share claim all fail with `403 MFA_STEP_UP_REQUIRED` without a fresh server-verified step-up token (when `MFA_STEP_UP_ENABLED=true`).
 - Replaying a consumed `stepUpToken` or a single-use magic link fails closed.

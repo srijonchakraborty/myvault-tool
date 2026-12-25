@@ -86,10 +86,15 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 - Frontend Share modal, Sent Shares management list, and Magic Link Claim workflow (`src/lib/blocks/api.ts`, `src/app.ts`, `public/index.html`, `public/style.css`).
 - Unit tests (`test/functions.test.mjs`) and guardrail updates (`test/guardrails.test.mjs` G-06/G-10).
 
-### Phase 8 — Future Feature Roadmap (Post-Phase 7)
-1. **Mandatory MFA Re-Enablement & Two-User E2E Isolation Audit:** Flip `MFA_STEP_UP_ENABLED=true`, re-enable tenant MFA policy + OIDC `--require-mfa`, and verify cross-user RLS and share recipient mismatch denials with two active accounts.
-2. **Recipient Public-Key Directory / Encrypt-and-Share Shortcut:** Optional opt-in public-key lookup (`VaultPublicProfile`) so senders can select a teammate's verified `.pub.json` directly when encrypting & sending a magic link.
-3. **Scheduled Expired-Share Cleanup (`ctx.schedule` / Cron):** Periodic background cleanup function that purges expired `mr_vault_share_chunks`, `mr_vault_mfa_challenges`, and `mr_vault_mfa_grants` to stay well inside the 512 MB Function DB quota.
+### Phase 8 — Multi-Organization Workspaces, Team Vaults & User Documentation (Implemented)
+1. **Blocks Multi-Organization Support & Custom RBAC Roles:** Enabled `isMultiOrgEnabled: true` (`isOrgNameUniquenessEnabled: true`, `allowOrgCreationFromPortal: true`) and provisioned `vault-org-admin`, `vault-member`, and `vault-viewer` least-privilege roles. Added in-app Header Organization Switcher (`auth.switchOrganization`) plus **Orgs & Teams** management in both the app portal and SELISE Blocks Portal.
+2. **Team Vaults (`VaultTeam` + `VaultTeamMember` + `vault-teams`):** Added organization-isolated Team Vaults with `owner` / `editor` / `viewer` role hierarchy, `EXISTS_IN` Data Gateway `Custom (3)` RLS, shared PQC keys (`mr_vault_key_envelopes` metadata), shared entries, private team Data Storage directory ACLs (`mr-vault-team-<teamId>`), and team-scoped audit events.
+3. **User Guide & Process Flow Documentation:** Added [USER_GUIDE.md](./USER_GUIDE.md), [PROCESS_FLOWS.md](./PROCESS_FLOWS.md), and the interactive in-app **User Guide** (`#panel-guide`) tab (`src/features/guide-content.ts`).
+
+### Phase 9 — Future Feature Roadmap
+1. **Mandatory MFA Re-Enablement & Live Two-User Isolation Audit:** Flip `MFA_STEP_UP_ENABLED=true`, re-enable tenant MFA policy + OIDC `--require-mfa`, and verify cross-user RLS and share recipient mismatch denials with two active accounts.
+2. **Scheduled Expired-Share & Grant Cleanup (`schedule` trigger):** Periodic cron maintenance function purging expired `mr_vault_share_chunks`, `mr_vault_mfa_challenges`, and `mr_vault_mfa_grants`.
+3. **Real-Time Notifier Inbox & Security Workflows (`blocks-notifier` + `blocks-workflow`):** Live WebSocket inbox for share events/IAM alerts and automated audit alerting.
 4. **KEK Rotation (`v1` -> `v2`):** Dual-read key-envelope migration for `VAULT_KEY_ENCRYPTION_MASTER_KEY` without re-encrypting stored VLTQ payloads.
 
 ## Risk Register

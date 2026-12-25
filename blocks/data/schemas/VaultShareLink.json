@@ -13,6 +13,8 @@
     { "name": "maxUses", "type": "Int", "isArray": false },
     { "name": "status", "type": "String", "isArray": false },
     { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "teamId", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false },
     { "name": "createdAt", "type": "DateTime", "isArray": false }
   ]
 }

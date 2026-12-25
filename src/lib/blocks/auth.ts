@@ -1,4 +1,5 @@
-// Hosted SSO/OIDC authentication helpers backed solely by @seliseblocks/client.
+// Hosted SSO/OIDC authentication & SELISE Blocks IAM Organization/User helpers via @seliseblocks/client.
+import type { BlocksAuthResponse, BlocksOrganization } from "@seliseblocks/client";
 import {
   blocksClient,
   captureTokensFromAuthResponse,
@@ -13,7 +14,24 @@ export interface SessionUser {
   userId: string;
   displayName: string;
   email: string;
+  organizationId: string;
   roles: string[];
+}
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  isEnabled: boolean;
+}
+
+export interface OrganizationPolicySummary {
+  isMultiOrgEnabled: boolean;
+  allowOrgCreationFromPortal: boolean;
+  allowOrgCreationFromCloud: boolean;
+  allowOrgCreationFromSignup: boolean;
+  isOrgNameUniquenessEnabled: boolean;
 }
 
 export function isOidcCallbackUrl(): boolean {
@@ -71,6 +89,19 @@ export async function completeHostedLoginCallback(): Promise<{ gotBearerToken: b
   return { gotBearerToken };
 }
 
+function decodeJwtPayload(token: string | undefined): Record<string, unknown> | null {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    return JSON.parse(atob(padded)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 function extractRoles(value: unknown): string[] {
   if (Array.isArray(value)) return value.map(String);
   if (value && typeof value === "object") {
@@ -78,6 +109,24 @@ function extractRoles(value: unknown): string[] {
       .flatMap((v) => (Array.isArray(v) ? v.map(String) : []));
   }
   return [];
+}
+
+function extractOrgFromTokenOrRecord(rec: Record<string, unknown>): string {
+  const jwt = decodeJwtPayload(getInMemoryAccessToken());
+  const candidates = [
+    rec.organizationId,
+    rec.OrganizationId,
+    jwt?.organization_id,
+    jwt?.organizationId,
+    jwt?.org_id,
+    jwt?.org,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim();
+    }
+  }
+  return "default";
 }
 
 function userFromIamRecord(me: unknown): SessionUser | null {
@@ -100,9 +149,10 @@ function userFromIamRecord(me: unknown): SessionUser | null {
     email ||
     "Vault user"
   );
+  const organizationId = extractOrgFromTokenOrRecord(rec);
   const roles = extractRoles(rec.roles);
   if (!userId && !email) return null;
-  return { userId, displayName, email, roles };
+  return { userId, displayName, email, organizationId, roles };
 }
 
 export async function resolveCurrentSession(): Promise<SessionUser | null> {
@@ -136,12 +186,158 @@ export async function resolveCurrentSession(): Promise<SessionUser | null> {
         (typeof info.name === "string" && info.name.trim()) || email || "Vault user"
       ),
       email,
+      organizationId: extractOrgFromTokenOrRecord(info as Record<string, unknown>),
       roles: [],
     };
   } catch {
     clearInMemoryTokens();
     return null;
   }
+}
+
+function mapOrganization(raw: BlocksOrganization): OrganizationSummary {
+  const rec = raw as Record<string, unknown>;
+  const id = String(rec.itemId ?? rec.organizationId ?? rec.id ?? "default").trim() || "default";
+  return {
+    id,
+    name: String(rec.name ?? rec.displayName ?? (id === "default" ? "Default Organization" : id)),
+    description: String(rec.description ?? ""),
+    isDefault: id === "default" || Boolean(rec.isDefault),
+    isEnabled: rec.isEnabled !== false,
+  };
+}
+
+export async function fetchMyOrganizations(): Promise<OrganizationSummary[]> {
+  try {
+    const res = await blocksClient.iam.organizations.my();
+    const rawList = Array.isArray(res?.organizations) ? res.organizations : [];
+    const mapped = rawList.map(mapOrganization);
+    if (!mapped.some((o) => o.id === "default")) {
+      return [
+        { id: "default", name: "Default Organization", description: "Primary workspace", isDefault: true, isEnabled: true },
+        ...mapped,
+      ];
+    }
+    return mapped;
+  } catch {
+    return [
+      { id: "default", name: "Default Organization", description: "Primary workspace", isDefault: true, isEnabled: true },
+    ];
+  }
+}
+
+export async function switchActiveOrganization(organizationId: string): Promise<SessionUser | null> {
+  const res = (await blocksClient.auth.switchOrganization({ organizationId })) as BlocksAuthResponse;
+  captureTokensFromAuthResponse(res);
+  return resolveCurrentSession();
+}
+
+export async function listTenantOrganizations(search = ""): Promise<{
+  items: OrganizationSummary[];
+  available: boolean;
+  error?: string;
+}> {
+  try {
+    const query: Record<string, string | number | boolean | readonly string[] | undefined> = { Page: 0, PageSize: 50 };
+    if (search.trim()) {
+      query["Filter.Search"] = search.trim();
+    }
+    const res = await blocksClient.iam.organizations.list(query);
+    const rec = res as Record<string, unknown>;
+    const rawList = (Array.isArray(rec.organizations) ? rec.organizations : Array.isArray(rec.data) ? rec.data : []) as BlocksOrganization[];
+    return {
+      items: rawList.map(mapOrganization),
+      available: true,
+    };
+  } catch (err) {
+    return {
+      items: [],
+      available: false,
+      error: err instanceof Error ? err.message : "Could not list tenant organizations.",
+    };
+  }
+}
+
+export async function fetchOrganizationPolicy(): Promise<OrganizationPolicySummary | null> {
+  try {
+    const cfg = (await blocksClient.iam.organizations.getConfig()) as Record<string, unknown>;
+    return {
+      isMultiOrgEnabled: Boolean(cfg.isMultiOrgEnabled),
+      allowOrgCreationFromPortal: Boolean(cfg.allowOrgCreationFromPortal),
+      allowOrgCreationFromCloud: Boolean(cfg.allowOrgCreationFromCloud),
+      allowOrgCreationFromSignup: Boolean(cfg.allowOrgCreationFromSignup),
+      isOrgNameUniquenessEnabled: Boolean(cfg.isOrgNameUniquenessEnabled),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function createTenantOrganization(params: {
+  name: string;
+  description?: string;
+  email?: string;
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.iam.organizations.create({
+    name: params.name,
+    description: params.description || "",
+    email: params.email || undefined,
+  })) as Record<string, unknown>;
+}
+
+export async function listAssignableOrgRoles(): Promise<Array<{ name: string; slug: string }>> {
+  try {
+    const res = await blocksClient.iam.roles.assignable();
+    const rec = res as Record<string, unknown>;
+    const rows = Array.isArray(rec.data) ? (rec.data as Record<string, unknown>[]) : [];
+    return rows
+      .map((r) => ({
+        name: String(r.name || r.slug || ""),
+        slug: String(r.slug || ""),
+      }))
+      .filter((r) => Boolean(r.slug));
+  } catch {
+    return [];
+  }
+}
+
+export async function inviteOrgUser(params: {
+  email: string;
+  firstName?: string;
+  lastName?: string;
+  organizationId?: string;
+  roles: string[];
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.iam.users.create({
+    email: params.email,
+    userName: params.email,
+    firstName: params.firstName || undefined,
+    lastName: params.lastName || undefined,
+    organizationId: params.organizationId || undefined,
+    roles: params.roles,
+  })) as Record<string, unknown>;
+}
+
+export async function updateOrgUserRoles(params: {
+  userId: string;
+  organizationId?: string;
+  roles: string[];
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.iam.users.updateAccess({
+    userId: params.userId,
+    organizationId: params.organizationId || undefined,
+    roles: params.roles,
+  })) as Record<string, unknown>;
+}
+
+export async function revokeOrgUserMembership(params: {
+  userId: string;
+  organizationId?: string;
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.iam.users.revokeAccess({
+    userId: params.userId,
+    organizationId: params.organizationId || undefined,
+  })) as Record<string, unknown>;
 }
 
 export async function signOut(): Promise<void> {

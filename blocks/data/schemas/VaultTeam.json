@@ -1,0 +1,16 @@
+{
+  "schemaName": "VaultTeam",
+  "collectionName": "VaultTeams",
+  "schemaType": 1,
+  "fields": [
+    { "name": "name", "type": "String", "isArray": false },
+    { "name": "slug", "type": "String", "isArray": false },
+    { "name": "description", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false },
+    { "name": "visibility", "type": "String", "isArray": false },
+    { "name": "status", "type": "String", "isArray": false },
+    { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "memberUserIds", "type": "String", "isArray": true },
+    { "name": "createdAt", "type": "DateTime", "isArray": false }
+  ]
+}

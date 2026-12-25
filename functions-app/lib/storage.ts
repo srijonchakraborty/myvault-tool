@@ -6,6 +6,10 @@ import { MAX_FILE_BYTES, STORAGE_CONFIG_NAME } from "./validation.js";
 export const KEY_ENVELOPES_COLLECTION = "mr_vault_key_envelopes";
 const VAULT_DIRECTORY_NAME = "mr-vault-encrypted";
 
+function teamDirectoryName(teamId: string): string {
+  return `mr-vault-team-${teamId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80)}`;
+}
+
 export function extractItemId(record: Record<string, unknown>): string {
   const id = record.ItemId ?? record.itemId ?? record.id ?? "";
   return typeof id === "string" ? id : String(id || "");
@@ -67,14 +71,17 @@ export function extractCreatedId(response: unknown): string {
   return "";
 }
 
-export async function ensureVaultDirectory(ctx: FnContext): Promise<string | undefined> {
+export async function ensureVaultDirectory(
+  ctx: FnContext,
+  directoryName = VAULT_DIRECTORY_NAME
+): Promise<string | undefined> {
   try {
     const listed = await ctx.blocks.data.objects.list({
-      search: VAULT_DIRECTORY_NAME,
+      search: directoryName,
       type: "directory",
       limit: 20,
     });
-    const match = listed.items.find((item) => item.type === "directory" && item.name === VAULT_DIRECTORY_NAME);
+    const match = listed.items.find((item) => item.type === "directory" && item.name === directoryName);
     if (match) return match.itemId;
   } catch {
     // Attempt creation below if listing is empty or unsupported.
@@ -82,8 +89,11 @@ export async function ensureVaultDirectory(ctx: FnContext): Promise<string | und
 
   try {
     const created = (await ctx.blocks.data.directories.create({
-      name: VAULT_DIRECTORY_NAME,
-      description: "Mr. Vault private encrypted VLTQ files",
+      name: directoryName,
+      description:
+        directoryName === VAULT_DIRECTORY_NAME
+          ? "Mr. Vault private encrypted VLTQ files"
+          : "Mr. Vault team encrypted VLTQ files",
       allowedFileExtensions: ["vault"],
       configurationName: STORAGE_CONFIG_NAME,
     })) as Record<string, unknown>;
@@ -91,6 +101,33 @@ export async function ensureVaultDirectory(ctx: FnContext): Promise<string | und
     return typeof id === "string" && id ? id : undefined;
   } catch {
     return undefined;
+  }
+}
+
+export async function syncTeamDirectoryAccess(
+  ctx: FnContext,
+  teamId: string,
+  memberUserIds: string[],
+  ownerUserIds: string[] = []
+): Promise<void> {
+  if (!teamId.trim()) return;
+  const dirId = await ensureVaultDirectory(ctx, teamDirectoryName(teamId));
+  if (!dirId) return;
+  const ownerSet = new Set(ownerUserIds);
+  for (const uid of memberUserIds) {
+    if (!uid) continue;
+    try {
+      await ctx.blocks.data.objects.grantAccess({
+        resourceId: dirId,
+        resourceType: "Directory",
+        principalType: "User",
+        principalId: uid,
+        permission: ownerSet.has(uid) ? "Owner" : "Download",
+        effect: "Allow",
+      });
+    } catch {
+      // Best-effort ACL sync; caller may lack object-sharing ACL or policy already exists.
+    }
   }
 }
 
@@ -102,19 +139,30 @@ export interface UploadedVaultObject {
 
 export async function uploadPrivateVaultFile(
   ctx: FnContext,
-  params: { storedFileName: string; encryptedBytes: Bytes }
+  params: {
+    storedFileName: string;
+    encryptedBytes: Bytes;
+    teamId?: string;
+    memberUserIds?: string[];
+    ownerUserIds?: string[];
+  }
 ): Promise<UploadedVaultObject> {
-  const parentDirectoryId = await ensureVaultDirectory(ctx);
+  const isTeam = Boolean(params.teamId && params.teamId.trim());
+  const dirName = isTeam ? teamDirectoryName(String(params.teamId)) : VAULT_DIRECTORY_NAME;
+  const parentDirectoryId = await ensureVaultDirectory(ctx, dirName);
+  if (isTeam && params.memberUserIds && params.memberUserIds.length > 0) {
+    await syncTeamDirectoryAccess(ctx, String(params.teamId), params.memberUserIds, params.ownerUserIds);
+  }
   const presignRaw = await ctx.blocks.data.files.presignedUploadUrl({
     name: params.storedFileName,
     parentDirectoryId,
     configurationName: STORAGE_CONFIG_NAME,
     accessModifier: "Private",
     objectAccessLevel: "Creator",
-    inheritsParentAccess: false,
+    inheritsParentAccess: isTeam,
     contentType: "application/octet-stream",
     sizeInBytes: params.encryptedBytes.byteLength,
-    tags: "mr-vault,vltq",
+    tags: isTeam ? `mr-vault,vltq,team-${String(params.teamId)}` : "mr-vault,vltq",
   });
 
   if (!presignRaw || typeof presignRaw !== "object") {

@@ -10,6 +10,8 @@
     { "name": "keyPairId", "type": "String", "isArray": false },
     { "name": "keyFingerprint", "type": "String", "isArray": false },
     { "name": "encryptedAt", "type": "DateTime", "isArray": false },
-    { "name": "ownerUserId", "type": "String", "isArray": false }
+    { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "teamId", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false }
   ]
 }

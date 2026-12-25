@@ -11,7 +11,7 @@ These guardrails are mandatory on branch `mr-vault`. Automated checks live in [t
 | G-03 | **Firewall-Safe Function Exports** | Every handler in `functions-app/functions/*.ts` uses `export default async function (input, ctx)` (prevents `FN_FIREWALL_REFUSED`). | `test/guardrails.test.mjs` |
 | G-04 | **No Blocked Node Built-ins** | Zero blocked Node built-in modules (`http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `child_process`, `worker_threads`, `cluster`, `vm`, `inspector`, `v8`, `module`, `repl`, `wasi`, `trace_events`) in `functions-app/`. | `test/guardrails.test.mjs` |
 | G-05 | **No Hardcoded Secrets or Tokens** | Zero hardcoded secrets, private keys, JWTs, or client secrets in `src/`, `dist/`, `functions-app/`, or `blocks/`. | `test/guardrails.test.mjs` |
-| G-06 | **Owner-Only Data Gateway RLS** | `blocks/data/rules.json` enforces `accessLevel: 3` (`Custom`) on all `Vault*` schemas (`VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultAuditLog`) with allow policies — never `Public` (`2`) or `User` (`1`). | `test/guardrails.test.mjs` + `blocks data validate` |
+| G-06 | **Owner & Team-Scoped Data Gateway RLS** | `blocks/data/rules.json` enforces `accessLevel: 3` (`Custom`) on all 7 `Vault*` schemas (`VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultAuditLog`, `VaultTeam`, `VaultTeamMember`) with `CreatedBy == UserId` and active `EXISTS_IN VaultTeamMember` policies — never `Public` (`2`) or `User` (`1`). | `test/guardrails.test.mjs` + `blocks data validate` |
 | G-07 | **Intact Agent Rules & Docs Structure** | `AGENTS.md` preserves exactly one `<!-- blocks-skills:start -->` and one `<!-- blocks-skills:end -->`, with zero leaked `blocks-skills:distributable` markers. | `test/guardrails.test.mjs` |
 | G-08 | **Authenticated-Only Vault Functions** | `functions-app/.blocks/functions/*.json` never sets `visibility: "public"` for any vault endpoint. | `test/guardrails.test.mjs` |
 | G-09 | **Root-Absolute SPA Asset URLs** | `public/index.html` and `dist/index.html` use root-absolute asset URLs (`/style.css`, `/app.js`) so nested SPA routes (`/login/callback`, `/share`) load assets cleanly. | `test/guardrails.test.mjs` |
@@ -56,7 +56,7 @@ These guardrails are mandatory on branch `mr-vault`. Automated checks live in [t
 
 ## 5. Storage & Data Guardrails
 
-- Every file uploaded to Blocks Data Storage uses `accessModifier: "Private"`, `objectAccessLevel: "Creator"`, and `inheritsParentAccess: false`.
+- Every personal file uploaded to Blocks Data Storage uses `accessModifier: "Private"`, `objectAccessLevel: "Creator"`, and `inheritsParentAccess: false`; team `.vault` files live in dedicated private team directories (`mr-vault-team-<teamId>`) with explicit `User` ACLs (`objects.grantAccess`) restricted to active team members.
 - Use `completeUpload` whenever `uploadCompletionRequired` is `true`, and persist metadata only after `verificationStatus === "Verified"`.
 - Sanitize all filenames (strip path separators, traversal sequences, control characters) and enforce allowed extension `.vault` and maximum payload size (5 MiB raw / 10 MiB HTTP body limit on free plan).
 - Wrap all user-provided values placed into `ctx.db` queries/updates with `ctx.db.safe(...)`.

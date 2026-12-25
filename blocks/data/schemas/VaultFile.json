@@ -17,6 +17,8 @@
     { "name": "keyFingerprint", "type": "String", "isArray": false },
     { "name": "configurationName", "type": "String", "isArray": false },
     { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "teamId", "type": "String", "isArray": false },
+    { "name": "orgId", "type": "String", "isArray": false },
     { "name": "uploadedAt", "type": "DateTime", "isArray": false }
   ]
 }

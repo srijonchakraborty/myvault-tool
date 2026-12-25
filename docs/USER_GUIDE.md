@@ -1,0 +1,127 @@
+# Mr. Vault — User & Team Administrator Guide
+
+> **Live App:** `https://dxtabn-exboa.slsblx.com`  
+> **Architecture & Security Model:** Zero frontend cryptography · `VLTQ` hybrid post-quantum encryption (`ML-KEM-768` + `X25519` + `VLT2` `PBKDF2-SHA256` 600,000 iterations + `AES-256-GCM`) · Server-verified single-use MFA step-up · Private SELISE Blocks Data Storage · Multi-Org & Team Vault isolation.
+
+For complete visual end-to-end process diagrams, see [PROCESS_FLOWS.md](./PROCESS_FLOWS.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+---
+
+## 1. Getting Started & Sign-In
+
+1. Open `https://dxtabn-exboa.slsblx.com` over **HTTPS** (required for SELISE Blocks hosted SSO cookies).
+2. Click **Sign in with SELISE Blocks SSO** to authenticate via OIDC PKCE (`/login/callback`).
+3. If your administrator has enabled **Layer 1 MFA**, complete the login OTP or Authenticator App check.
+4. Once inside, inspect the header bar:
+   - **Workspace switcher dropdown** (`Default Organization` or another assigned organization)
+   - **Signed-in identity & active org badge**
+   - **Tabs:** `Encrypt / Decrypt`, `Keys`, `Saved & Files`, `Orgs & Teams`, `MFA & Security`, `Audit`, `User Guide`
+
+---
+
+## 2. Setting Up Multi-Factor Authentication (Layer 1 & Layer 2)
+
+Every sensitive vault read, download, decryption of a stored item, keypair ZIP export, and magic-link share create/claim requires a **single-use, 5-minute MFA step-up grant** (Layer 2) when `MFA_STEP_UP_ENABLED=true`.
+
+1. Open **MFA & Security**.
+2. To enroll an authenticator app (**TOTP**):
+   - Click **Start TOTP Setup**.
+   - Scan the QR URI or copy the secret into Google Authenticator / 1Password / Authy.
+   - Enter the 6-digit code and click **Verify & Activate TOTP**.
+3. Switch your preferred method at any time with **Use TOTP** or **Use Email OTP**.
+4. Click **Generate new backup codes** and store the printed codes offline immediately (they are displayed once).
+
+---
+
+## 3. Switching Organizations & Managing Org Members
+
+Mr. Vault runs in **Multi-Organization mode** (`isMultiOrgEnabled: true`). Each organization isolates its users, teams, keys, entries, encrypted files, shares, and audit trails.
+
+### Switching your active workspace
+1. Use the **Workspace organization** dropdown in the top header (or click **Switch Workspace** inside **Orgs & Teams**).
+2. Mr. Vault exchanges your active session context (`blocksClient.auth.switchOrganization`) and refreshes all tabs for the chosen organization.
+
+### Creating organizations & assigning RBAC roles (Admins)
+You can manage organizations from **both** the **SELISE Blocks OS Portal** and the in-app **Orgs & Teams** tab (when your account holds `vault-org-admin` / `clouduser` permissions):
+- **From SELISE Blocks OS Portal / CLI:** Recommended for initial tenant organization creation when `allowOrgCreationFromPortal: true` is active (`blocks iam organizations create ...`, `blocks iam users create ...`, `blocks iam users access grant ...`).
+- **From the Mr. Vault App Portal (`Orgs & Teams`):**
+  1. Fill **Create organization workspace** (requires explicit confirmation and org-creation permission).
+  2. In **Organization members & RBAC roles**, invite a user by email or select an existing user and assign their project role:
+     - `vault-org-admin`: Full organization admin + user/role management + Team Vaults + Magic-Link Mail.
+     - `vault-member`: Standard member — Team Vaults, PQC keys, encryption, storage, Magic-Link Mail, self-service password changes.
+     - `vault-viewer`: Read-only / Share-claim member — can decrypt shared team resources with MFA + out-of-band credentials, cannot upload or send share emails.
+
+---
+
+## 4. Team Vaults: Collaborating Safely
+
+Teams live **inside** an organization (`VaultTeam` + `VaultTeamMember`) and share PQC keypairs, encrypted entries, and private encrypted `.vault` files without sharing raw credentials or disabling MFA.
+
+### Creating a Team Vault
+1. Open **Orgs & Teams → Team Vaults**.
+2. Enter a **Team name**, choose visibility (**Private** or **Organization**), add an optional description, and click **Create Team Vault**.
+3. You are automatically assigned the team **`owner`** role and added to the team's private Data Storage directory ACL.
+
+### Managing team members & roles
+1. Click **Members & Settings** on any active team.
+2. As **`owner`**, enter an organization teammate's email in **Add teammate by email** (autocomplete comes from the organization directory), choose their role, and click **Add Team Member**:
+   - **`owner`**: Full control — update/archive team, add/remove members, change member roles, revoke or export team keypairs (MFA), delete team entries/files.
+   - **`editor`**: Generate/import team keys, encrypt & store entries/files into the team vault, create Magic-Link shares, decrypt & download.
+   - **`viewer`**: View team roster, MFA-download/load and decrypt existing team items (when given the encryption password + 12-char salt out-of-band), and view team audit logs. Cannot encrypt, upload, delete, export keys, or create share links.
+3. At least one active `owner` must always remain on a team. Non-owners can click **Leave** at any time.
+
+---
+
+## 5. Managing Post-Quantum Keypairs (`Keys` Tab)
+
+Mr. Vault uses hybrid **X-Wing (`ml_kem768_x25519`)** keypairs. Private keys are sealed on the backend using a per-keypair 256-bit DEK + `VAULT_KEY_ENCRYPTION_MASTER_KEY`.
+
+1. **Generate & Seal Keypair:**
+   - Choose **Keystore owner** (`Personal Keystore` or a `Team` where you are `editor`/`owner`).
+   - Optionally supply a **key-protection passphrase** (`>= 12` chars) for an extra PBKDF2-SHA256 layer.
+   - Click **Generate & Seal Keypair**.
+2. **Import Existing Keypair:** Upload matching `.pub.json` and `.key.json` files; the backend verifies the cryptographic match before sealing.
+3. **Share Public Key (`.pub.json`):** Click **Public .json** to download and give your public key to anyone encrypting data for you.
+4. **Export Keypair Backup (`.zip`, MFA required):** Team owners or personal owners can export a ZIP archive containing both `.pub.json` and `.key.json` after completing MFA step-up (and supplying the key-protection passphrase if enabled).
+5. **Revoke:** Blocks future encryptions with that keypair while preserving MFA-gated decryption of legacy payloads.
+
+---
+
+## 6. Encrypting, Storing & Decrypting Data (`Encrypt / Decrypt` & `Saved & Files`)
+
+### Encrypting text or files
+1. Open **Encrypt / Decrypt**.
+2. Click **Generate** beside **Salt** to create a fresh 12-character CSPRNG salt on the backend. **Save the password (`>= 12` chars) and 12-character salt in your password manager — Mr. Vault never stores them.**
+3. Under **Outer PQC key selection**, pick a **Vault-stored keypair** (Personal or Team) or upload an external `.pub.json` file.
+4. Choose **Vault workspace target**: `Personal Vault (owner-only)` or a `Team` where you are `editor`/`owner`.
+5. Either:
+   - **Text:** Enter plaintext, optionally enter a **Label** to save to `VaultEntry`, and click **Encrypt (BE)**; or
+   - **File (`<= 5 MB`):** Choose a file, keep **Store encrypted `.vault` file** checked (saved in Private Blocks Data Storage) or uncheck to download ephemerally, and click **Encrypt (BE)**.
+
+### Decrypting stored entries & files
+1. Open **Saved & Files** (filter by `All personal + team vaults`, `Personal Vault only`, or a specific Team).
+2. Click **Decrypt** on an entry or file (or **Load (MFA)** / **Download (MFA)** to inspect ciphertext or download `.vault` bytes).
+3. Enter the **Encryption password**, **12-char Salt**, and **Key-protection passphrase** (if the keypair has one), then click **Decrypt (BE)** and complete the **MFA Step-Up** modal.
+
+---
+
+## 7. Email Magic-Link Sharing (`Share (Email)`)
+
+1. On any saved entry or encrypted file (where you are owner or team `editor`/`owner`), click **Share (Email)**.
+2. Enter the **Recipient email address**, expiry (**1 hour – 7 days**), and **Max claims** (**1 – 10**).
+3. Complete **MFA Step-Up**. The backend seals the `VLTQ` payload in 384 KiB chunks, creates an HMAC-signed magic link, and emails it via Blocks Mail (`VaultMagicShareLink`). If email delivery falls back (`emailSent: false`), copy the one-time link shown once.
+4. Send the **Encryption password** and **12-character salt** to the recipient **out-of-band** (never in the link or email).
+5. When the recipient opens `https://dxtabn-exboa.slsblx.com/share#<token>`:
+   - They sign in via SELISE Blocks SSO with the **exact matching recipient email**.
+   - Click **Inspect** -> **Claim & Load / Download (MFA)** -> complete MFA step-up -> decrypt using the out-of-band password and salt (+ private key if encrypted with their keypair).
+
+---
+
+## 8. Reading the Audit Trail & Common Messages
+
+- Open **Audit** and optionally filter by a specific Team Vault. All records are **append-only** and secret-redacted.
+- **Common messages:**
+  - `MFA_STEP_UP_REQUIRED`: Complete the Email/TOTP challenge in the modal; each token is valid for 5 minutes and single-use.
+  - `VAULT_TEAM_ROLE_DENIED`: Your team role (`viewer`) cannot create, upload, share, or delete; ask a team `owner` to upgrade you to `editor` or `owner`.
+  - `VAULT_SHARE_RECIPIENT_MISMATCH`: Sign in with the exact email address the magic link was issued to.
+  - `Waking Vault backend…`: Normal free-plan wake-up after 30 minutes of idle; read-only calls retry automatically.

@@ -4,11 +4,13 @@ export type AuditOutcome = "success" | "denied" | "error";
 export interface AuditEventInput {
   action: string;
   outcome: AuditOutcome;
-  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt" | "share";
+  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt" | "share" | "team" | "org";
   resourceId?: string;
   mfaVerified: boolean;
   reason?: string;
   actorUserId: string;
+  teamId?: string;
+  orgId?: string;
 }
 
 const REDACTED_KEYS = new Set([
@@ -65,6 +67,8 @@ export async function writeAuditEvent(ctx: FnContext, event: AuditEventInput): P
     reason: sanitizeAuditReason(event.reason),
     requestId: ctx.requestId.slice(0, 128),
     actorUserId: event.actorUserId.slice(0, 128),
+    teamId: (event.teamId || "").slice(0, 128),
+    orgId: (event.orgId || ctx.user?.organizationId || "default").slice(0, 128),
     occurredAt: new Date().toISOString(),
   };
 

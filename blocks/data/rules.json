@@ -23,22 +23,49 @@
     { "schemaName": "VaultAuditLog", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
     { "schemaName": "VaultAuditLog", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
     { "schemaName": "VaultAuditLog", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
-    { "schemaName": "VaultAuditLog", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] }
+    { "schemaName": "VaultAuditLog", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
+    { "schemaName": "VaultTeam", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeam", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeam", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeam", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
+    { "schemaName": "VaultTeamMember", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeamMember", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeamMember", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultTeamMember", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] }
   ],
   "policies": [
     {
       "schemaName": "VaultEntry",
       "policyName": "vault-entry-owner-read",
-      "policyDescription": "Users read only VaultEntry rows they created",
+      "policyDescription": "Users read their own VaultEntry rows or active team VaultEntry rows",
       "policyType": 0,
       "operation": 0,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -63,16 +90,34 @@
     {
       "schemaName": "VaultEntry",
       "policyName": "vault-entry-owner-edit",
-      "policyDescription": "Users edit only VaultEntry rows they created",
+      "policyDescription": "Users edit their own VaultEntry rows or team rows where they are owner/editor",
       "policyType": 0,
       "operation": 2,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 8, "rightSource": 2, "staticValue": "owner,editor" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -80,16 +125,34 @@
     {
       "schemaName": "VaultEntry",
       "policyName": "vault-entry-owner-delete",
-      "policyDescription": "Users delete only VaultEntry rows they created",
+      "policyDescription": "Users delete their own VaultEntry rows or team rows where they are owner",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -98,16 +161,33 @@
     {
       "schemaName": "VaultKeyPair",
       "policyName": "vault-keypair-owner-read",
-      "policyDescription": "Users read only VaultKeyPair rows they created",
+      "policyDescription": "Users read their own VaultKeyPair rows or active team VaultKeyPair rows",
       "policyType": 0,
       "operation": 0,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -132,16 +212,34 @@
     {
       "schemaName": "VaultKeyPair",
       "policyName": "vault-keypair-owner-edit",
-      "policyDescription": "Users edit only VaultKeyPair rows they created",
+      "policyDescription": "Users edit their own VaultKeyPair rows or team keypairs where they are owner",
       "policyType": 0,
       "operation": 2,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -149,16 +247,34 @@
     {
       "schemaName": "VaultKeyPair",
       "policyName": "vault-keypair-owner-delete",
-      "policyDescription": "Users delete only VaultKeyPair rows they created",
+      "policyDescription": "Users delete their own VaultKeyPair rows or team keypairs where they are owner",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -167,16 +283,33 @@
     {
       "schemaName": "VaultFile",
       "policyName": "vault-file-owner-read",
-      "policyDescription": "Users read only VaultFile metadata rows they created",
+      "policyDescription": "Users read their own VaultFile metadata or active team VaultFile rows",
       "policyType": 0,
       "operation": 0,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -201,16 +334,34 @@
     {
       "schemaName": "VaultFile",
       "policyName": "vault-file-owner-edit",
-      "policyDescription": "Users edit only VaultFile metadata rows they created",
+      "policyDescription": "Users edit their own VaultFile metadata or team files where they are owner/editor",
       "policyType": 0,
       "operation": 2,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 8, "rightSource": 2, "staticValue": "owner,editor" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -218,16 +369,34 @@
     {
       "schemaName": "VaultFile",
       "policyName": "vault-file-owner-delete",
-      "policyDescription": "Users delete only VaultFile metadata rows they created",
+      "policyDescription": "Users delete their own VaultFile metadata or team files where they are owner",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -236,16 +405,33 @@
     {
       "schemaName": "VaultShareLink",
       "policyName": "vault-sharelink-owner-read",
-      "policyDescription": "Users read only VaultShareLink rows they created",
+      "policyDescription": "Users read only VaultShareLink rows they created or active team share rows",
       "policyType": 0,
       "operation": 0,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -270,16 +456,34 @@
     {
       "schemaName": "VaultShareLink",
       "policyName": "vault-sharelink-owner-edit",
-      "policyDescription": "Users edit only VaultShareLink rows they created",
+      "policyDescription": "Users edit only VaultShareLink rows they created or team share rows as owner/editor",
       "policyType": 0,
       "operation": 2,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 8, "rightSource": 2, "staticValue": "owner,editor" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -287,16 +491,34 @@
     {
       "schemaName": "VaultShareLink",
       "policyName": "vault-sharelink-owner-delete",
-      "policyDescription": "Users delete only VaultShareLink rows they created",
+      "policyDescription": "Users delete only VaultShareLink rows they created or team share rows as owner",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -305,16 +527,33 @@
     {
       "schemaName": "VaultAuditLog",
       "policyName": "vault-audit-owner-read",
-      "policyDescription": "Users read only their own VaultAuditLog records",
+      "policyDescription": "Users read their own VaultAuditLog records or active team audit records",
       "policyType": 0,
       "operation": 0,
       "fieldNames": [],
       "priority": 0,
       "isAllowPolicy": true,
       "ruleGroup": {
-        "logicalOperator": 0,
+        "logicalOperator": 1,
         "rules": [
-          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
@@ -366,6 +605,249 @@
         "logicalOperator": 0,
         "rules": [
           { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultTeam",
+      "policyName": "vault-team-member-read",
+      "policyDescription": "Users read VaultTeam rows they own or belong to as an active member",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "ItemId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeam",
+      "policyName": "vault-team-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultTeam rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeam",
+      "policyName": "vault-team-owner-edit",
+      "policyDescription": "Only team owners can edit VaultTeam rows",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "ItemId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeam",
+      "policyName": "vault-team-owner-delete",
+      "policyDescription": "Only team owners can delete VaultTeam rows",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "ItemId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeamMember",
+              "fieldName": "teamId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" },
+                  { "leftSource": 1, "leftOperand": "role", "operator": 0, "rightSource": 2, "staticValue": "owner" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultTeamMember",
+      "policyName": "vault-teammember-read",
+      "policyDescription": "Users read their own membership or memberships of active teams they belong to",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeam",
+              "fieldName": "ItemId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "ownerUserId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+                  { "leftSource": 1, "leftOperand": "status", "operator": 0, "rightSource": 2, "staticValue": "active" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeamMember",
+      "policyName": "vault-teammember-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultTeamMember rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeamMember",
+      "policyName": "vault-teammember-owner-edit",
+      "policyDescription": "Team owners or the member themselves can edit VaultTeamMember rows",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeam",
+              "fieldName": "ItemId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "ownerUserId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultTeamMember",
+      "policyName": "vault-teammember-owner-delete",
+      "policyDescription": "Team owners or the member themselves can delete VaultTeamMember rows",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 1,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          { "leftSource": 1, "leftOperand": "userId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" },
+          {
+            "leftSource": 1,
+            "leftOperand": "teamId",
+            "operator": 15,
+            "reference": {
+              "schemaName": "VaultTeam",
+              "fieldName": "ItemId",
+              "filter": {
+                "logicalOperator": 0,
+                "rules": [
+                  { "leftSource": 1, "leftOperand": "ownerUserId", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+                ],
+                "nestedGroups": []
+              }
+            }
+          }
         ],
         "nestedGroups": []
       }
