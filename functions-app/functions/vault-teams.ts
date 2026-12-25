@@ -1,7 +1,7 @@
 import { writeAuditEvent } from "@lib/audit";
 import { type AuthenticatedUser, asInputObject, requireUser, resolveAction } from "@lib/auth";
 import { validateRecipientEmail } from "@lib/share";
-import { extractCreatedId, extractItemId, extractItems, extractSingleItem, syncTeamDirectoryAccess } from "@lib/storage";
+import { extractCreatedId, extractItemId, extractItems, syncTeamDirectoryAccess } from "@lib/storage";
 import {
   type TeamRole,
   type VaultTeamMemberSummary,

@@ -4,7 +4,6 @@ import {
   SECRET_MASTER_KEK,
   SECRET_MFA_GRANT,
   asInputObject,
-  assertOwner,
   getRequiredSecretBytes,
   requireUser,
   resolveAction,
