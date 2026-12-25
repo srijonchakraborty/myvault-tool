@@ -6,43 +6,44 @@
 flowchart TB
   Browser["Browser SPA (Zero-Crypto FE)\n@seliseblocks/client"]
   IAM["SELISE Blocks IAM\nOIDC SSO + MFA (TOTP / Email OTP)"]
-  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Envelope Keystore + MFA Guard"]
+  Mail["SELISE Blocks Mail\nVaultMagicShareLink Template"]
+  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + MFA Guard + Magic Share"]
   Secrets["Blocks Secrets\nVAULT_KEY_ENCRYPTION_MASTER_KEY\nVAULT_MFA_GRANT_SECRET"]
-  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes\nmr_vault_mfa_challenges\nmr_vault_mfa_grants"]
-  Gateway["Blocks Data Gateway (Owner-Only RLS)\nVaultEntry | VaultKeyPair\nVaultFile | VaultAuditLog"]
+  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
+  Gateway["Blocks Data Gateway (Owner-Only RLS)\nVaultEntry | VaultKeyPair | VaultFile\nVaultShareLink | VaultAuditLog"]
   Storage["Blocks Data Storage (Azure, Private)\nCreator-only, no parent inheritance\nEncrypted .vault files"]
 
   Browser -->|"1. Hosted OIDC + MFA Login"| IAM
   Browser -->|"2. blocksClient.logic.functions.call()"| FnApp
   Browser -->|"3. MFA Enrollment (blocksClient.mfa.*)"| IAM
   FnApp -->|"Verify MFA step-up (caller token)"| IAM
-  FnApp -->|"Read KEK & HMAC key"| Secrets
-  FnApp -->|"Envelope-encrypted private keys & grants"| FnDb
-  FnApp -->|"Metadata, public keys, VLTQ entries, audit"| Gateway
+  FnApp -->|"Send magic-link notification"| Mail
+  FnApp -->|"Read KEK & HMAC keys"| Secrets
+  FnApp -->|"Key envelopes, MFA grants, sealed share chunks"| FnDb
+  FnApp -->|"Metadata, public keys, VLTQ entries, share index, audit"| Gateway
   FnApp -->|"Encrypted .vault file bytes"| Storage
 ```
 
 ## Security Boundaries
 
 1. **Browser (untrusted client):**
-   - Renders UI, manages OIDC session via `@seliseblocks/client`, sends requests exclusively to Blocks IAM and Blocks Functions.
+   - Renders UI, manages OIDC session via `@seliseblocks/client`, captures pending `/share#<token>` links across OIDC redirects in `sessionStorage`, and sends requests exclusively to Blocks IAM and Blocks Functions.
    - Contains **zero** cryptography libraries, **zero** KEKs, **zero** raw private key generation/decryption logic, and **zero** raw `api.seliseblocks.com` HTTP calls.
 2. **Blocks IAM (identity & MFA authority):**
-   - Layer 1: Enforces hosted OIDC login with PKCE + mandatory MFA (`requireMfaForAllUsers: true`, OIDC client `--require-mfa`).
+   - Layer 1: Hosted OIDC login with PKCE + MFA policy.
    - Layer 2: Verifies per-action OTP/TOTP challenges when invoked server-side by `vault-mfa`.
-3. **Blocks OS Function App (trusted crypto boundary):**
+3. **Blocks OS Function App (trusted crypto & sharing boundary):**
    - Holds no persistent secrets in code or config; loads `VAULT_KEY_ENCRYPTION_MASTER_KEY` and `VAULT_MFA_GRANT_SECRET` from Blocks Secrets at runtime.
-   - Runs all `VLT2`, `VLTQ` (`ml_kem768_x25519`), DEK/KEK envelope encryption, salt generation, and ZIP packaging.
-   - Proxies encrypted file uploads/downloads so every download enforces MFA step-up and writes an audit event.
+   - Runs all `VLT2`, `VLTQ` (`ml_kem768_x25519`), DEK/KEK envelope encryption, salt generation, ZIP packaging, and magic-link share sealing/claiming.
+   - Proxies encrypted file downloads and shared item claims so every access enforces MFA step-up and writes an audit event.
 4. **Backend-only Function DB (`ctx.db`):**
    - Completely unreachable directly from browsers or GraphQL.
-   - Stores `mr_vault_key_envelopes` (wrapped DEK + encrypted private key), `mr_vault_mfa_challenges`, and `mr_vault_mfa_grants` (hashed single-use `jti`).
+   - Stores `mr_vault_key_envelopes`, `mr_vault_mfa_challenges`, `mr_vault_mfa_grants` (hashed single-use `jti`), `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ chunks).
 5. **Blocks Data Gateway (owner-only RLS):**
-   - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) matching `ownerUserId == UserId` (or `actorUserId == UserId`).
-   - Never holds plaintext passwords, salts, raw private keys, or wrapped private-key envelopes.
+   - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) matching `CreatedBy == UserId`.
+   - Never holds plaintext passwords, salts, raw private keys, raw magic tokens, or wrapped envelopes.
 6. **Blocks Data Storage (private object tree):**
-   - Stores only `VLTQ`-encrypted binary `.vault` files.
-   - `accessModifier: "Private"`, `objectAccessLevel: "Creator"`, `inheritsParentAccess: false`.
+   - Stores only `VLTQ`-encrypted binary `.vault` files (`accessModifier: "Private"`, `objectAccessLevel: "Creator"`, `inheritsParentAccess: false`).
 
 ## VLTQ Encryption & Decryption Format
 
@@ -84,10 +85,10 @@ sequenceDiagram
   participant FE as Browser SPA
   participant FnMfa as vault-mfa
   participant IAM as Blocks IAM
-  participant FnRes as vault-files / vault-entries / vault-keys / vault-decrypt
+  participant FnRes as vault-files / vault-entries / vault-keys / vault-decrypt / vault-share
   participant FnDb as Function DB
 
-  User->>FE: Click Download / Decrypt / Export Key
+  User->>FE: Click Download / Decrypt / Export Key / Share / Claim
   FE->>FnMfa: POST /vault/mfa/challenge { purpose, resourceId, mfaType }
   FnMfa->>IAM: mfa.generate({ mfaType }) [caller token]
   IAM-->>FnMfa: { mfaId } (sends OTP / challenge)
@@ -101,7 +102,33 @@ sequenceDiagram
   FnMfa-->>FE: { stepUpToken, expiresAt }
   FE->>FnRes: Request resource with stepUpToken
   FnRes->>FnDb: Atomically consume grant (userId + purpose + resourceId + !consumedAt)
-  FnRes-->>FE: Encrypted bytes / entry / decrypted output / keypair ZIP
+  FnRes-->>FE: Encrypted bytes / entry / decrypted output / keypair ZIP / magic share
+```
+
+## Magic-Link Email Sharing Flow
+
+```mermaid
+sequenceDiagram
+  actor Sender
+  actor Recipient
+  participant FE as Browser SPA
+  participant FnShare as vault-share
+  participant FnDb as Function DB (mr_vault_share_*)
+  participant Mail as Blocks Mail (VaultMagicShareLink)
+
+  Sender->>FE: Click Share (Email) on Entry or File + MFA step-up
+  FE->>FnShare: POST /vault/share/create { resourceType, resourceId, recipientEmail, expiresInHours, maxUses, stepUpToken }
+  FnShare->>FnShare: Verify owner + VLTQ header; seal 384 KiB chunks with KEK-wrapped DEK
+  FnShare->>FnDb: Insert mr_vault_share_links (tokenHash) + mr_vault_share_chunks
+  FnShare->>Mail: ctx.blocks.mail.send({ to: [recipientEmail], purpose: "VaultMagicShareLink", MagicLink: ".../share#<token>" })
+  FnShare-->>FE: { share, magicLink, emailSent }
+  Recipient->>FE: Open .../share#<token> -> Sign in via Blocks OIDC SSO
+  FE->>FnShare: POST /vault/share/inspect { magicToken }
+  FnShare-->>FE: Safe metadata (checks caller email == recipientEmail, status)
+  Recipient->>FE: Complete MFA step-up (purpose="share_claim")
+  FE->>FnShare: POST /vault/share/claim { magicToken, stepUpToken }
+  FnShare->>FnDb: Verify chunks, unseal VLTQ payload, atomically increment usesCount (< maxUses)
+  FnShare-->>FE: VLTQ entry ciphertext or .vault file bytes (decrypts with out-of-band password+salt+key)
 ```
 
 ## Data Gateway Schemas
@@ -111,6 +138,7 @@ sequenceDiagram
 | `VaultEntry` | `VaultEntries` | Salt-free `VLTQ` ciphertext entries (text) | Owner-only READ/WRITE/EDIT/DELETE |
 | `VaultKeyPair` | `VaultKeyPairs` | Public key JSON, fingerprint, status, `envelopeRef` | Owner-only READ/WRITE/EDIT/DELETE |
 | `VaultFile` | `VaultFiles` | Metadata for encrypted `.vault` files in Data Storage | Owner-only READ/WRITE/EDIT/DELETE |
+| `VaultShareLink` | `VaultShareLinks` | Owner index of email magic-link shares (no raw tokens/secrets) | Owner-only READ/WRITE/EDIT/DELETE |
 | `VaultAuditLog` | `VaultAuditLogs` | Append-only audit trail (redacted, no secrets) | Owner-only READ, signed-in WRITE, no EDIT/DELETE |
 
 ## Blocks Functions Inventory
@@ -124,4 +152,5 @@ sequenceDiagram
 | `vault-decrypt` | `POST /vault/decrypt` | `signed-in` | 10 MiB | Required when using stored `entryId`, `fileId`, or `keyPairId` (`vault_decrypt`) |
 | `vault-entries` | `POST /vault/entries/list`, `POST /vault/entries/get`, `POST /vault/entries/delete` | `signed-in` | 2 MiB | Required for `get` (`entry_access`) |
 | `vault-files` | `POST /vault/files/list`, `POST /vault/files/upload`, `POST /vault/files/download`, `POST /vault/files/delete` | `signed-in` | 10 MiB | Required for `download` (`file_download`) |
+| `vault-share` | `POST /vault/share/create`, `POST /vault/share/list`, `POST /vault/share/inspect`, `POST /vault/share/claim`, `POST /vault/share/revoke` | `signed-in` | 10 MiB | Required for `create` (`share_create`) and `claim` (`share_claim`) |
 | `vault-audit` | `POST /vault/audit/list` | `signed-in` | default | No (own metadata only) |

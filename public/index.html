@@ -232,6 +232,38 @@
           <ul id="entries-list" class="saved-list"></ul>
         </div>
       </details>
+
+      <details id="seg-shares" class="card accordion" open>
+        <summary>
+          <span class="summary-main">Email magic-link shares <span class="summary-sub">Blocks Mail · Recipient-bound · MFA</span></span>
+        </summary>
+        <div class="accordion-body">
+          <div class="claim-box">
+            <h3>Claim a received magic link</h3>
+            <p class="hint">Paste a magic link URL or token sent to your email. Only the intended recipient email can inspect and claim it (password &amp; 12-char salt are always shared out-of-band).</p>
+            <div class="toolbar">
+              <input id="claim-magic-input" type="text" autocomplete="off" spellcheck="false" placeholder="Paste https://dxtabn-exboa.slsblx.com/share#… or token">
+              <button id="claim-inspect-btn" type="button" class="plain small">Inspect</button>
+            </div>
+            <div id="claim-preview-box" class="settings-current" hidden>
+              <div id="claim-preview-summary"></div>
+              <div class="actions">
+                <button id="claim-now-btn" type="button" class="small">Claim &amp; Load / Download (MFA)</button>
+              </div>
+            </div>
+            <p id="claim-status" role="status" class="status-banner"></p>
+          </div>
+
+          <div class="save-box">
+            <div class="card-head">
+              <h3>Sent magic links</h3>
+              <button id="shares-refresh-btn" type="button" class="plain small">Refresh</button>
+            </div>
+            <p id="shares-status" role="status" class="status-banner" data-tone="info"></p>
+            <ul id="shares-list" class="saved-list"></ul>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- Tab 4: MFA & Security -->
@@ -336,6 +368,63 @@
     <div class="actions">
       <button id="mfa-confirm-btn" type="button" disabled>Verify &amp; Continue</button>
       <button id="mfa-cancel-btn" type="button" class="plain">Cancel</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Share Encrypted Data via Email Magic Link Dialog -->
+<dialog id="share-modal" class="modal">
+  <div class="modal-card">
+    <div class="brand-row">
+      <h2>Share via Magic Link</h2>
+      <span class="badge">VLTQ · Email-Bound</span>
+    </div>
+    <p id="share-modal-desc" class="hint">Create a time-limited magic link for this encrypted item.</p>
+
+    <label for="share-recipient-email">Recipient email address</label>
+    <input id="share-recipient-email" type="email" autocomplete="off" placeholder="recipient@example.com">
+
+    <div class="field-grid">
+      <div>
+        <label for="share-ttl-hours">Expires in</label>
+        <select id="share-ttl-hours">
+          <option value="1">1 hour</option>
+          <option value="24" selected>24 hours</option>
+          <option value="72">3 days (72 hours)</option>
+          <option value="168">7 days (168 hours)</option>
+        </select>
+      </div>
+      <div>
+        <label for="share-max-uses">Max claims</label>
+        <select id="share-max-uses">
+          <option value="1" selected>1 (Single-use)</option>
+          <option value="3">3 claims</option>
+          <option value="5">5 claims</option>
+          <option value="10">10 claims</option>
+        </select>
+      </div>
+    </div>
+
+    <label class="checkbox-row">
+      <input id="share-send-email" type="checkbox" checked>
+      <span>Send magic link email via SELISE Blocks Mail (<code>VaultMagicShareLink</code>)</span>
+    </label>
+
+    <p class="hint">Zero-knowledge note: password, 12-char salt, and private keys are never included in the link or email. Share decryption credentials out-of-band.</p>
+
+    <p id="share-modal-status" role="status" class="status-banner"></p>
+
+    <div id="share-result-box" class="save-box" hidden>
+      <div class="label-row">
+        <label for="share-link-output">One-time Magic Link (shown once)</label>
+        <button id="share-copy-btn" type="button" class="plain small">Copy link</button>
+      </div>
+      <textarea id="share-link-output" rows="3" readonly spellcheck="false"></textarea>
+    </div>
+
+    <div class="actions">
+      <button id="share-create-btn" type="button">Create &amp; Send Magic Link (MFA)</button>
+      <button id="share-close-btn" type="button" class="plain">Close</button>
     </div>
   </div>
 </dialog>

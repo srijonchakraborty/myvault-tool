@@ -87,8 +87,29 @@ export function resolveAction(ctx: FnContext, input: Record<string, unknown>, de
   if (typeof input.action === "string" && input.action.trim()) {
     return input.action.trim().toLowerCase();
   }
-  if (last && !["vault-mfa", "vault-keys", "vault-entries", "vault-files", "vault-audit", "vault-salt", "mfa", "keys", "entries", "files", "audit", "salt"].includes(last)) {
+  if (last && !["vault-mfa", "vault-keys", "vault-entries", "vault-files", "vault-audit", "vault-salt", "vault-share", "mfa", "keys", "entries", "files", "audit", "salt", "share"].includes(last)) {
     return last.toLowerCase();
   }
   return defaultAction;
+}
+
+export async function resolveCallerEmail(ctx: FnContext, user: AuthenticatedUser): Promise<string> {
+  const candidates = [user.email, user.userName];
+  for (const c of candidates) {
+    const trimmed = c.trim().toLowerCase();
+    if (trimmed && trimmed.includes("@")) return trimmed;
+  }
+  try {
+    const meRaw = (await ctx.blocks.iam.me()) as Record<string, unknown>;
+    const me =
+      meRaw.data && typeof meRaw.data === "object" && !Array.isArray(meRaw.data)
+        ? (meRaw.data as Record<string, unknown>)
+        : meRaw;
+    const email = typeof me.email === "string" ? me.email : typeof me.userName === "string" ? me.userName : "";
+    const trimmed = email.trim().toLowerCase();
+    if (trimmed && trimmed.includes("@")) return trimmed;
+  } catch {
+    // Fail closed when email cannot be verified.
+  }
+  return "";
 }

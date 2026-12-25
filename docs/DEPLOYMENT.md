@@ -10,7 +10,7 @@
 > Blocks Release enforces a `branch_environment_mismatch` guard: `dev` deploys from branch `dev`, `stg` from `stg`, and `prod` from `main`.
 >
 > Before running `blocks release deploy`:
-> - **Option A (Recommended):** Promote `mr-vault` to branch `dev` (fast-forward push or PR from `mr-vault` -> `dev`), keeping `mr-vault` as the single source of truth for Blocks code and leaving `pqc-layered`, `vercel-static`, and `main` untouched.
+> - **Option A (Recommended):** Fast-forward push `mr-vault` to `dev` (`git push origin mr-vault` and `git push origin mr-vault:dev`), keeping `mr-vault` as the single source of truth for Blocks code and leaving `pqc-layered`, `vercel-static`, and `main` untouched.
 > - **Option B:** Check the Blocks portal (`https://os.seliseblocks.com`) to confirm whether the release pipeline supports relinking directly to `mr-vault` (note: CLI `release deploy` will still enforce `branch_environment_mismatch` unless the branch name matches the environment).
 
 ## Prerequisites
@@ -22,7 +22,7 @@
   blocks use D3624fe80c197453893d2dbc478e8e76d --json
   ```
 
-## Step 1 — Enable Tenant MFA Policy
+## Step 1 — Tenant MFA Policy
 
 Always run `--dry-run` first, confirm, then `--yes`:
 
@@ -31,7 +31,9 @@ blocks mfa config save --enable --user-mfa-type 1,2 --require-for-all-users --al
 blocks mfa config save --enable --user-mfa-type 1,2 --require-for-all-users --allow-user-opt-out=false --allow-backup-codes --backup-codes-count 10 --yes --json
 ```
 
-## Step 2 — Register Public PKCE OIDC Client (with MFA Required)
+*(If temporarily toggled off for SSO smoke-testing, re-enable both tenant MFA policy and `MFA_STEP_UP_ENABLED=true` before production use.)*
+
+## Step 2 — Register Public PKCE OIDC Client
 
 ```powershell
 blocks auth oidc-clients save `
@@ -39,22 +41,13 @@ blocks auth oidc-clients save `
   --client-type public `
   --redirect-uris "https://dxtabn-exboa.slsblx.com/login/callback" `
   --require-pkce --require-mfa --allowed-mfa-methods 1,2 `
-  --active --scope "openid profile" `
+  --active --scope "openid profile offline_access" `
   --register-as-identity-provider `
   --dry-run --json
 ```
 
-After user approval, re-run with `--yes --json`. Then verify the created provider:
-
-```powershell
-blocks auth idp list --json
-blocks auth config get --json
-```
-
-Confirm:
-- `isOidcEnabled: true`
-- `authorizationUrl`, `tokenUrl`, and `userInfoUrl` are populated (not `null`).
-- Update `src/lib/blocks/config.ts` (or Vite/build env vars) with the returned public `clientId` (public identifier, never a secret).
+After approval, re-run with `--yes --json`, then verify `blocks auth idp list --json` and `blocks auth config get --json`.
+Update `src/lib/blocks/config.ts` (`oidcClientId`) if the client ID changes.
 
 ## Step 3 — Provision Blocks Secrets
 
@@ -67,23 +60,27 @@ node -e "import fs from 'node:fs'; import c from 'node:crypto'; fs.writeFileSync
 node -e "import fs from 'node:fs'; import c from 'node:crypto'; fs.writeFileSync(process.argv[1], c.randomBytes(32).toString('base64'));" "$tmpMfa"
 
 blocks secrets set VAULT_KEY_ENCRYPTION_MASTER_KEY --value-file "$tmpKek" --description "Mr. Vault KEK for envelope-encrypted PQC private keys (v1)" --dry-run --json
-blocks secrets set VAULT_MFA_GRANT_SECRET --value-file "$tmpMfa" --description "Mr. Vault HMAC-SHA256 secret for single-use MFA step-up grants" --dry-run --json
+blocks secrets set VAULT_MFA_GRANT_SECRET --value-file "$tmpMfa" --description "Mr. Vault HMAC-SHA256 secret for single-use MFA step-up grants and magic-link HMAC" --dry-run --json
 # After approval, re-run both with --yes --json, then securely remove temp files:
 Remove-Item -LiteralPath "$tmpKek", "$tmpMfa" -Force
 ```
 
-## Step 4 — Tighten Default Storage Config (Recommended)
+## Step 4 — Provision Magic-Link Email Template (`VaultMagicShareLink`)
 
-Verify whether platform-managed `Default` allows updating upload settings:
+Create the `VaultMagicShareLink` template on the `Default` mail configuration (`ee01ceae-6332-4e83-b5f3-92a5abd9b326`, `en-US`):
 
 ```powershell
-blocks storage config save --item-id 153310eb-821d-4920-ab73-181daf08cf8c --update `
-  --download-url-expiry-seconds 60 `
-  --upload-url-expiry-seconds 300 `
-  --max-file-size-bytes 10485760 `
-  --upload-completion-required-for Private `
+blocks mail template save `
+  --name VaultMagicShareLink `
+  --configuration-id ee01ceae-6332-4e83-b5f3-92a5abd9b326 `
+  --language en-US `
+  --subject "{{SenderName}} shared encrypted Vault data: {{ResourceLabel}}" `
+  --template-body "<html...>" `
   --dry-run --json
 ```
+
+Confirm `--dry-run`, then re-run with `--yes --json`. Verify with `blocks mail template list --json`.
+End users sending magic-link emails must hold the `clouduser` role (`blocks-logic::mail::manage`).
 
 ## Step 5 — Push Data Gateway Schemas & Owner-Only RLS Rules
 
@@ -93,11 +90,15 @@ blocks data sync --dry-run --json
 blocks data sync --yes --json
 ```
 
+Syncs `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` with `accessLevel: 3` owner-only RLS.
+
 ## Step 6 — Push & Deploy Blocks Functions
 
-1. Verify local build & types:
+1. Verify local build, types, and tests:
    ```powershell
+   npm run build
    npm run typecheck:functions
+   blocks data validate --json
    npm test
    ```
 2. Push workspace:
@@ -114,22 +115,22 @@ blocks data sync --yes --json
    ```
 4. Deploy:
    ```powershell
-   blocks logic function deploy --message "mr-vault v1 backend crypto, keystore, storage, and MFA guard" --dry-run --json
-   blocks logic function deploy --message "mr-vault v1 backend crypto, keystore, storage, and MFA guard" --yes --json
+   blocks logic function deploy --message "mr-vault: magic-link email sharing and VLTQ backend" --dry-run --json
+   blocks logic function deploy --message "mr-vault: magic-link email sharing and VLTQ backend" --yes --json
    blocks logic function status --json
    ```
 
 ## Step 7 — Create End Users & Verify Isolation
 
-Create two non-admin test users via `blocks iam users create` (with `--dry-run` first), sign into the app, complete MFA enrollment, and verify:
-- User A cannot list, read, download, or delete User B's `VaultEntry`, `VaultKeyPair`, `VaultFile`, or `VaultAuditLog`.
-- File download, stored entry fetch, stored decryption, and keypair ZIP export all fail with `403 MFA_STEP_UP_REQUIRED` without a fresh server-verified step-up token.
-- Replaying a consumed `stepUpToken` fails with `403 MFA_STEP_UP_REQUIRED`.
-- Using a token issued for File A against File B fails with `403 MFA_STEP_UP_REQUIRED`.
+Create two non-admin test users with role `clouduser` via `blocks iam users create` (with `--dry-run` first), sign into the app, enroll MFA, and verify:
+- User A cannot list, read, download, or delete User B's `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, or `VaultAuditLog`.
+- File download, stored entry fetch, stored decryption, keypair ZIP export, share creation, and share claim all fail with `403 MFA_STEP_UP_REQUIRED` without a fresh server-verified step-up token (when `MFA_STEP_UP_ENABLED=true`).
+- Replaying a consumed `stepUpToken` or a single-use magic link fails closed.
+- Claiming User A's magic link for `userB@example.com` while signed in as `userC@example.com` fails closed with `403 VAULT_SHARE_RECIPIENT_MISMATCH`.
 
 ## Step 8 — Deploy Frontend Release
 
-After resolving the `mr-vault` ↔ `dev` branch alignment above:
+After committing and pushing `mr-vault` (and `mr-vault:dev`):
 
 ```powershell
 blocks release deploy --repo 58d0364d-d50e-4467-954b-641866490ec3 --register-callback --dry-run --json
@@ -138,6 +139,6 @@ blocks release deploy --repo 58d0364d-d50e-4467-954b-641866490ec3 --register-cal
 
 ## Notes on Free Plan
 
-- Function App sleeps after 30 minutes idle (`503 FN_WAKING`); the frontend retries automatically.
-- HTTP timeout is 120s; max body limit is 10 MiB (`vault-encrypt`, `vault-decrypt`, `vault-files`).
-- Files are capped at 5 MiB raw so Base64 transport stays well inside the 10 MiB body limit.
+- Function App sleeps after 30 minutes idle (`503 FN_WAKING` or transient TCP drop on wake-up); the frontend retries read-only calls automatically.
+- HTTP timeout is 120s; max body limit is 10 MiB (`vault-encrypt`, `vault-decrypt`, `vault-files`, `vault-share`).
+- Files are capped at 5 MiB raw so Base64 transport stays inside the 10 MiB body limit; shared payloads in `mr_vault_share_chunks` use 384 KiB chunks to stay under `ctx.db`'s 900 KB per-answer limit.

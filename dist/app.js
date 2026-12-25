@@ -2222,6 +2222,21 @@ function createVaultFunctionsApi(onWaking) {
     },
     listAudit() {
       return callFn("vault/audit/list", {}, readOpts);
+    },
+    createShare(params) {
+      return callFn("vault/share/create", { action: "create", ...params }, writeOpts);
+    },
+    listShares() {
+      return callFn("vault/share/list", { action: "list" }, readOpts);
+    },
+    inspectShare(magicToken) {
+      return callFn("vault/share/inspect", { action: "inspect", magicToken }, readOpts);
+    },
+    claimShare(magicToken, stepUpToken) {
+      return callFn("vault/share/claim", { action: "claim", magicToken, stepUpToken }, writeOpts);
+    },
+    revokeShare(shareId) {
+      return callFn("vault/share/revoke", { action: "revoke", shareId }, writeOpts);
     }
   };
 }
@@ -2388,6 +2403,28 @@ var entriesSearch = $("entries-search");
 var entriesRefreshBtn = $("entries-refresh-btn");
 var entriesStatus = $("entries-status");
 var entriesList = $("entries-list");
+var segShares = document.getElementById("seg-shares");
+var claimMagicInput = $("claim-magic-input");
+var claimInspectBtn = $("claim-inspect-btn");
+var claimPreviewBox = $("claim-preview-box");
+var claimPreviewSummary = $("claim-preview-summary");
+var claimNowBtn = $("claim-now-btn");
+var claimStatus = $("claim-status");
+var sharesRefreshBtn = $("shares-refresh-btn");
+var sharesStatus = $("shares-status");
+var sharesList = $("shares-list");
+var shareModal = document.getElementById("share-modal");
+var shareModalDesc = $("share-modal-desc");
+var shareRecipientEmail = $("share-recipient-email");
+var shareTtlHours = $("share-ttl-hours");
+var shareMaxUses = $("share-max-uses");
+var shareSendEmail = $("share-send-email");
+var shareModalStatus = $("share-modal-status");
+var shareResultBox = $("share-result-box");
+var shareLinkOutput = $("share-link-output");
+var shareCopyBtn = $("share-copy-btn");
+var shareCreateBtn = $("share-create-btn");
+var shareCloseBtn = $("share-close-btn");
 var totpSetupBtn = $("totp-setup-btn");
 var mfaUseTotpBtn = $("mfa-use-totp-btn");
 var mfaUseEmailBtn = $("mfa-use-email-btn");
@@ -2420,6 +2457,9 @@ var activeChallengeId = "";
 var mfaStepUpEnabled = true;
 var pendingMfaResolve = null;
 var pendingMfaContext = null;
+var pendingShareTarget = null;
+var inspectedShareMeta = null;
+var PENDING_SHARE_STORAGE_KEY = "mr_vault_pending_share";
 function setStatus(el, message, tone = "info") {
   el.textContent = message;
   if (message) el.dataset.tone = tone;
@@ -2712,12 +2752,17 @@ function renderFilesList(items) {
       activateTab("tab-crypto");
       passwordInput.focus();
     };
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.className = "plain small";
+    shareBtn.textContent = "Share (Email)";
+    shareBtn.onclick = () => openShareModal({ resourceType: "file", resourceId: f.id, label: f.originalFileName });
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "danger small";
     delBtn.textContent = "Delete";
     delBtn.onclick = () => void handleDeleteFile(f);
-    actions.append(dlBtn, decBtnItem, delBtn);
+    actions.append(dlBtn, decBtnItem, shareBtn, delBtn);
     li.append(meta, actions);
     filesList.appendChild(li);
   }
@@ -2801,12 +2846,17 @@ function renderEntriesList(items) {
       activateTab("tab-crypto");
       passwordInput.focus();
     };
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.className = "plain small";
+    shareBtn.textContent = "Share (Email)";
+    shareBtn.onclick = () => openShareModal({ resourceType: "entry", resourceId: e.id, label: e.label });
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "danger small";
     delBtn.textContent = "Delete";
     delBtn.onclick = () => void handleDeleteEntry(e);
-    actions.append(loadBtn, decEntryBtn, delBtn);
+    actions.append(loadBtn, decEntryBtn, shareBtn, delBtn);
     li.append(meta, actions);
     entriesList.appendChild(li);
   }
@@ -2852,6 +2902,237 @@ async function handleDeleteEntry(entry) {
     await Promise.all([refreshEntries(), refreshAudit()]);
   } catch (err) {
     setStatus(entriesStatus, err instanceof Error ? err.message : "Delete failed.", "error");
+  }
+}
+function openShareModal(target) {
+  pendingShareTarget = target;
+  shareModalDesc.textContent = `Share ${target.resourceType === "file" ? "private encrypted file" : "saved VLTQ entry"} "${target.label}" via email magic link.`;
+  shareRecipientEmail.value = "";
+  shareTtlHours.value = "24";
+  shareMaxUses.value = "1";
+  shareSendEmail.checked = true;
+  shareResultBox.hidden = true;
+  shareLinkOutput.value = "";
+  shareCreateBtn.disabled = false;
+  setStatus(shareModalStatus, "");
+  shareModal.showModal();
+  shareRecipientEmail.focus();
+}
+shareCloseBtn.onclick = () => {
+  if (shareModal.open) shareModal.close();
+  pendingShareTarget = null;
+};
+shareCopyBtn.onclick = async () => {
+  if (!shareLinkOutput.value) return;
+  await navigator.clipboard.writeText(shareLinkOutput.value);
+  setStatus(shareModalStatus, "One-time magic link copied to clipboard.", "success");
+};
+shareCreateBtn.onclick = async () => {
+  if (!pendingShareTarget) return;
+  const recipientEmail = shareRecipientEmail.value.trim();
+  if (!recipientEmail || !recipientEmail.includes("@")) {
+    setStatus(shareModalStatus, "Enter a valid recipient email address.", "error");
+    return;
+  }
+  const target = pendingShareTarget;
+  shareCreateBtn.disabled = true;
+  try {
+    const stepUpToken = await requestMfaStepUp(
+      "share_create",
+      target.resourceId,
+      `Create email magic link for ${target.resourceType} "${target.label}" -> ${recipientEmail}.`
+    );
+    if (stepUpToken === null) {
+      shareCreateBtn.disabled = false;
+      return;
+    }
+    setStatus(shareModalStatus, "Sealing share payload and sending magic link\u2026", "info");
+    const res = await api.createShare({
+      resourceType: target.resourceType,
+      resourceId: target.resourceId,
+      recipientEmail,
+      expiresInHours: Number(shareTtlHours.value),
+      maxUses: Number(shareMaxUses.value),
+      sendEmail: shareSendEmail.checked,
+      stepUpToken: stepUpToken || void 0
+    });
+    shareLinkOutput.value = res.magicLink;
+    shareResultBox.hidden = false;
+    if (res.emailSent) {
+      setStatus(
+        shareModalStatus,
+        `Magic link emailed to ${res.share.recipientEmail} (expires ${formatDate(res.share.expiresAt)}). Share decryption password & 12-char salt out-of-band.`,
+        "success"
+      );
+    } else if (shareSendEmail.checked) {
+      setStatus(
+        shareModalStatus,
+        `Share created, but email delivery failed (${res.emailWarning || "Blocks Mail unavailable"}). Copy and send the magic link below manually.`,
+        "warning"
+      );
+    } else {
+      setStatus(shareModalStatus, "Magic link created (email skipped). Copy and send the link below.", "success");
+    }
+    await Promise.all([refreshShares(), refreshAudit()]);
+  } catch (err) {
+    shareCreateBtn.disabled = false;
+    setStatus(shareModalStatus, err instanceof Error ? err.message : "Could not create magic link.", "error");
+  }
+};
+function renderSharesList(items) {
+  sharesList.replaceChildren();
+  if (items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No sent magic links yet. Use 'Share (Email)' on any saved entry or encrypted file.";
+    sharesList.appendChild(li);
+    return;
+  }
+  for (const s of items) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${s.resourceLabel} \u2192 ${s.recipientEmail} `;
+    const pill = document.createElement("span");
+    pill.className = "mini-pill";
+    pill.dataset.tone = s.status === "active" ? "ok" : s.status === "revoked" ? "err" : "warn";
+    pill.textContent = s.status;
+    title.appendChild(pill);
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${s.resourceType.toUpperCase()} \xB7 Claims ${s.usesCount}/${s.maxUses} \xB7 Expires ${formatDate(s.expiresAt)}${s.emailSent ? " \xB7 Emailed" : ""}`;
+    meta.append(title, sub);
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const revokeBtn = document.createElement("button");
+    revokeBtn.type = "button";
+    revokeBtn.className = "danger small";
+    revokeBtn.textContent = s.status === "revoked" ? "Revoked" : "Revoke";
+    revokeBtn.disabled = s.status === "revoked";
+    revokeBtn.onclick = () => void handleRevokeShare(s);
+    actions.appendChild(revokeBtn);
+    li.append(meta, actions);
+    sharesList.appendChild(li);
+  }
+}
+async function refreshShares() {
+  try {
+    const res = await api.listShares();
+    renderSharesList(res.items);
+    setStatus(sharesStatus, `${res.items.length} sent magic link(s).`, "info");
+  } catch (err) {
+    setStatus(sharesStatus, err instanceof Error ? err.message : "Could not load sent shares.", "error");
+  }
+}
+async function handleRevokeShare(s) {
+  if (!window.confirm(`Revoke magic link for "${s.resourceLabel}" sent to ${s.recipientEmail}? Sealed share chunks will be deleted immediately.`)) return;
+  try {
+    await api.revokeShare(s.shareId);
+    setStatus(sharesStatus, `Revoked magic link for "${s.resourceLabel}".`, "warning");
+    await Promise.all([refreshShares(), refreshAudit()]);
+  } catch (err) {
+    setStatus(sharesStatus, err instanceof Error ? err.message : "Could not revoke share.", "error");
+  }
+}
+async function inspectMagicShare(rawToken) {
+  const token = rawToken.trim();
+  if (!token) {
+    setStatus(claimStatus, "Paste a magic link URL or token first.", "warning");
+    return;
+  }
+  claimInspectBtn.disabled = true;
+  claimPreviewBox.hidden = true;
+  inspectedShareMeta = null;
+  setStatus(claimStatus, "Inspecting magic link on SELISE Blocks backend\u2026", "info");
+  try {
+    const res = await api.inspectShare(token);
+    const s = res.share;
+    inspectedShareMeta = s;
+    claimPreviewSummary.textContent = `${s.resourceType === "file" ? "Encrypted File" : "Encrypted Text"}: "${s.resourceLabel}" \xB7 From: ${s.senderDisplayName} \xB7 Recipient: ${s.recipientEmail} \xB7 Remaining claims: ${s.remainingUses}/${s.maxUses} \xB7 Status: ${s.status} \xB7 Expires: ${formatDate(s.expiresAt)}`;
+    claimPreviewBox.hidden = false;
+    claimNowBtn.disabled = s.status !== "active";
+    setStatus(
+      claimStatus,
+      s.status === "active" ? "Recipient verified. Click 'Claim & Load / Download (MFA)' to retrieve the VLTQ payload." : `This magic link is ${s.status} and cannot be claimed.`,
+      s.status === "active" ? "success" : "warning"
+    );
+  } catch (err) {
+    setStatus(claimStatus, err instanceof Error ? err.message : "Could not inspect magic link.", "error");
+  } finally {
+    claimInspectBtn.disabled = false;
+  }
+}
+async function claimMagicShare() {
+  const rawToken = claimMagicInput.value.trim();
+  if (!rawToken) return;
+  if (!inspectedShareMeta) {
+    await inspectMagicShare(rawToken);
+    if (!inspectedShareMeta) return;
+  }
+  const meta = inspectedShareMeta;
+  claimNowBtn.disabled = true;
+  try {
+    const stepUpToken = await requestMfaStepUp(
+      "share_claim",
+      meta.shareId,
+      `Claim shared ${meta.resourceType} "${meta.resourceLabel}" from ${meta.senderDisplayName}.`
+    );
+    if (stepUpToken === null) {
+      claimNowBtn.disabled = meta.status !== "active";
+      return;
+    }
+    setStatus(claimStatus, "Verifying MFA and unsealing VLTQ payload\u2026", "info");
+    const res = await api.claimShare(rawToken, stepUpToken || void 0);
+    if (res.mode === "file" && res.encryptedBase64) {
+      downloadBlob(
+        base64ToBytes(res.encryptedBase64),
+        res.fileName || `${res.resourceLabel || "shared"}.vault`,
+        "application/octet-stream"
+      );
+      setStatus(
+        claimStatus,
+        `Downloaded shared VLTQ file "${res.fileName}" (remaining claims: ${res.remainingUses}). Decrypt it in Encrypt / Decrypt using the out-of-band password, 12-char salt, and matching PQC private key.`,
+        "success"
+      );
+    } else if (res.ciphertextBase64) {
+      inputText.value = res.ciphertextBase64;
+      setDecryptTarget(null);
+      segWorkspace.open = true;
+      activateTab("tab-crypto");
+      setStatus(
+        statusEl,
+        `Claimed shared VLTQ entry "${res.resourceLabel}" (remaining claims: ${res.remainingUses}). Enter the out-of-band password, 12-char salt, and matching PQC private key, then click Decrypt (BE).`,
+        "success"
+      );
+      setStatus(claimStatus, `Claimed "${res.resourceLabel}" and loaded into Encrypt / Decrypt.`, "success");
+    }
+    claimPreviewBox.hidden = true;
+    inspectedShareMeta = null;
+    await refreshAudit();
+  } catch (err) {
+    claimNowBtn.disabled = false;
+    setStatus(claimStatus, err instanceof Error ? err.message : "Could not claim magic link.", "error");
+  }
+}
+function capturePendingMagicLinkFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.pathname === "/login/callback") return null;
+    const queryToken = (url.searchParams.get("share") || "").trim();
+    const rawHash = url.hash.replace(/^#(?:share=)?/i, "").trim();
+    const looksLikeToken = /^[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/.test(rawHash);
+    const token = queryToken || (url.pathname.startsWith("/share") || looksLikeToken ? rawHash : "");
+    if (token) {
+      sessionStorage.setItem(PENDING_SHARE_STORAGE_KEY, token);
+      window.history.replaceState({}, document.title, "/");
+      return token;
+    }
+    return sessionStorage.getItem(PENDING_SHARE_STORAGE_KEY);
+  } catch {
+    return null;
   }
 }
 function renderAudit(items) {
@@ -3135,9 +3416,12 @@ keyImportBtn.onclick = async () => {
 keysRefreshBtn.onclick = () => void refreshKeys();
 filesRefreshBtn.onclick = () => void refreshFiles();
 entriesRefreshBtn.onclick = () => void refreshEntries();
+sharesRefreshBtn.onclick = () => void refreshShares();
 auditRefreshBtn.onclick = () => void refreshAudit();
 filesSearch.oninput = () => void refreshFiles();
 entriesSearch.oninput = () => void refreshEntries();
+claimInspectBtn.onclick = () => void inspectMagicShare(claimMagicInput.value);
+claimNowBtn.onclick = () => void claimMagicShare();
 filesUploadTrigger.onclick = () => filesUploadInput.click();
 filesUploadInput.onchange = async () => {
   const f = filesUploadInput.files?.[0];
@@ -3232,10 +3516,18 @@ backupGenBtn.onclick = async () => {
 };
 async function bootstrap() {
   updateSaltCount();
+  const pendingShare = capturePendingMagicLinkFromUrl();
   if (!window.isSecureContext) {
     setStatus(loginStatus, "Open Mr. Vault over HTTPS (required for hosted SSO cookies).", "error");
     ssoLoginBtn.disabled = true;
     return;
+  }
+  if (pendingShare && !isOidcCallbackUrl()) {
+    setStatus(
+      loginStatus,
+      "Magic link detected. Sign in with SELISE Blocks SSO using the recipient email to inspect and claim it.",
+      "info"
+    );
   }
   let cameFromCallback = false;
   let callbackGotBearerToken = false;
@@ -3289,6 +3581,14 @@ async function bootstrap() {
     mfaStepUpEnabled = true;
     setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
   }
-  await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshAudit()]);
+  await Promise.all([refreshKeys(), refreshFiles(), refreshEntries(), refreshShares(), refreshAudit()]);
+  const queuedShareToken = sessionStorage.getItem(PENDING_SHARE_STORAGE_KEY);
+  if (queuedShareToken) {
+    sessionStorage.removeItem(PENDING_SHARE_STORAGE_KEY);
+    claimMagicInput.value = queuedShareToken;
+    segShares.open = true;
+    activateTab("tab-storage");
+    await inspectMagicShare(queuedShareToken);
+  }
 }
 void bootstrap();

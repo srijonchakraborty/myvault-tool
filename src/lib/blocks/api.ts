@@ -3,7 +3,13 @@
 import { BlocksFunctionError } from "@seliseblocks/client";
 import { functionsClient } from "./client.js";
 
-export type MfaPurpose = "file_download" | "entry_access" | "key_export" | "vault_decrypt";
+export type MfaPurpose =
+  | "file_download"
+  | "entry_access"
+  | "key_export"
+  | "vault_decrypt"
+  | "share_create"
+  | "share_claim";
 
 export interface KeyPairSummary {
   id: string;
@@ -58,6 +64,63 @@ export interface AuditLogItem {
   reason: string;
   requestId: string;
   occurredAt: string;
+}
+
+export interface ShareLinkSummary {
+  shareId: string;
+  resourceType: "entry" | "file";
+  resourceId: string;
+  resourceLabel: string;
+  recipientEmail: string;
+  keyFingerprint: string;
+  maxUses: number;
+  usesCount: number;
+  emailSent: boolean;
+  status: "active" | "revoked" | "expired" | "exhausted";
+  createdAt: string;
+  expiresAt: string;
+  lastClaimedAt?: string | null;
+  revokedAt?: string | null;
+}
+
+export interface ShareCreateResult {
+  share: ShareLinkSummary;
+  magicLink: string;
+  emailSent: boolean;
+  emailWarning?: string;
+}
+
+export interface ShareInspectResult {
+  share: {
+    shareId: string;
+    resourceType: "entry" | "file";
+    resourceLabel: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    keyFingerprint: string;
+    senderDisplayName: string;
+    recipientEmail: string;
+    expiresAt: string;
+    maxUses: number;
+    usesCount: number;
+    remainingUses: number;
+    status: "active" | "revoked" | "expired" | "exhausted";
+  };
+}
+
+export interface ShareClaimResult {
+  mode: "entry" | "file";
+  shareId: string;
+  resourceLabel: string;
+  keyFingerprint: string;
+  ciphertextBase64?: string;
+  fileName?: string;
+  mimeType?: string;
+  sha256?: string;
+  encryptedBase64?: string;
+  remainingUses: number;
+  expiresAt: string;
 }
 
 export interface MfaChallengeResult {
@@ -272,6 +335,34 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
 
     listAudit(): Promise<{ items: AuditLogItem[] }> {
       return callFn("vault/audit/list", {}, readOpts);
+    },
+
+    createShare(params: {
+      resourceType: "entry" | "file";
+      resourceId: string;
+      recipientEmail: string;
+      expiresInHours?: number;
+      maxUses?: number;
+      sendEmail?: boolean;
+      stepUpToken?: string;
+    }): Promise<ShareCreateResult> {
+      return callFn("vault/share/create", { action: "create", ...params }, writeOpts);
+    },
+
+    listShares(): Promise<{ items: ShareLinkSummary[] }> {
+      return callFn("vault/share/list", { action: "list" }, readOpts);
+    },
+
+    inspectShare(magicToken: string): Promise<ShareInspectResult> {
+      return callFn("vault/share/inspect", { action: "inspect", magicToken }, readOpts);
+    },
+
+    claimShare(magicToken: string, stepUpToken?: string): Promise<ShareClaimResult> {
+      return callFn("vault/share/claim", { action: "claim", magicToken, stepUpToken }, writeOpts);
+    },
+
+    revokeShare(shareId: string): Promise<{ ok: boolean; shareId: string; status: string }> {
+      return callFn("vault/share/revoke", { action: "revoke", shareId }, writeOpts);
     },
   };
 }

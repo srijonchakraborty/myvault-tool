@@ -6,6 +6,26 @@ export const MAX_LABEL_LENGTH = 200;
 export const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB raw (fits inside 10 MiB free-plan body limit after Base64)
 export const MAX_TEXT_BYTES = 256 * 1024; // 256 KiB plaintext
 export const STORAGE_CONFIG_NAME = "Default";
+export const DEFAULT_APP_ORIGIN = "https://dxtabn-exboa.slsblx.com";
+
+export function resolveSafeAppOrigin(originHeader?: string): string {
+  if (typeof originHeader !== "string" || !originHeader.trim()) {
+    return DEFAULT_APP_ORIGIN;
+  }
+  try {
+    const parsed = new URL(originHeader.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === "https:" &&
+      (host === "dxtabn-exboa.slsblx.com" || host.endsWith(".slsblx.com") || host === "localhost")
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back to canonical platform origin.
+  }
+  return DEFAULT_APP_ORIGIN;
+}
 
 const SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 

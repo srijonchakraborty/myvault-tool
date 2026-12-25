@@ -15,6 +15,11 @@
     { "schemaName": "VaultFile", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
     { "schemaName": "VaultFile", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
 
+    { "schemaName": "VaultShareLink", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultShareLink", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultShareLink", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+    { "schemaName": "VaultShareLink", "operation": 3, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
+
     { "schemaName": "VaultAuditLog", "operation": 0, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
     { "schemaName": "VaultAuditLog", "operation": 1, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
     { "schemaName": "VaultAuditLog", "operation": 2, "policyType": 0, "accessLevel": 3, "fieldNames": [] },
@@ -214,6 +219,75 @@
       "schemaName": "VaultFile",
       "policyName": "vault-file-owner-delete",
       "policyDescription": "Users delete only VaultFile metadata rows they created",
+      "policyType": 0,
+      "operation": 3,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+
+    {
+      "schemaName": "VaultShareLink",
+      "policyName": "vault-sharelink-owner-read",
+      "policyDescription": "Users read only VaultShareLink rows they created",
+      "policyType": 0,
+      "operation": 0,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultShareLink",
+      "policyName": "vault-sharelink-auth-write",
+      "policyDescription": "Authenticated users with UserId claim can create VaultShareLink rows",
+      "policyType": 0,
+      "operation": 1,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 0, "leftOperand": "UserId", "operator": 13 }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultShareLink",
+      "policyName": "vault-sharelink-owner-edit",
+      "policyDescription": "Users edit only VaultShareLink rows they created",
+      "policyType": 0,
+      "operation": 2,
+      "fieldNames": [],
+      "priority": 0,
+      "isAllowPolicy": true,
+      "ruleGroup": {
+        "logicalOperator": 0,
+        "rules": [
+          { "leftSource": 1, "leftOperand": "CreatedBy", "operator": 0, "rightSource": 0, "rightOperand": "UserId" }
+        ],
+        "nestedGroups": []
+      }
+    },
+    {
+      "schemaName": "VaultShareLink",
+      "policyName": "vault-sharelink-owner-delete",
+      "policyDescription": "Users delete only VaultShareLink rows they created",
       "policyType": 0,
       "operation": 3,
       "fieldNames": [],

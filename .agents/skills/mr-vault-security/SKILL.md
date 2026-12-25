@@ -35,7 +35,9 @@ This skill encodes the non-negotiable security invariants, workspace layout, and
      - `VAULT_KEY_ENCRYPTION_MASTER_KEY` — 32 random bytes, base64-encoded (server KEK).
      - `VAULT_MFA_GRANT_SECRET` — 32 random bytes, base64-encoded (HMAC-SHA256 signing key for step-up grants).
    - Data Gateway schema `VaultKeyPair` stores metadata + `publicKeyJson` + `keyFingerprint` + `envelopeRef` ONLY (never private key material or wrapped DEKs).
+   - Data Gateway schema `VaultShareLink` stores owner-scoped metadata for email magic-link shares (never raw magic tokens, passwords, salts, or private keys).
    - Backend-only Function DB collection `mr_vault_key_envelopes` stores `{ envelopeRef, keyPairId, ownerUserId, encryptedSecretKey, wrappedDek, dekIv, dataIv, hasPassphraseLayer, passphraseSalt, kekId, createdAt }`.
+   - Backend-only Function DB collections `mr_vault_share_links` and `mr_vault_share_chunks` store SHA-256 `tokenHash`, atomic claim counters, and KEK-wrapped 384 KiB sealed VLTQ chunks.
    - Encryption pipeline:
      1. Optional passphrase layer: if user supplies a key-protection passphrase, encrypt `secretKey` with `AES-256-GCM(PBKDF2-SHA256(passphrase, passphraseSalt, 600_000))`.
      2. Generate random 32-byte per-keypair DEK; encrypt payload with `AES-256-GCM(dek, dataIv, aad=keyPairId|ownerUserId|keyFingerprint|kekId)`.
@@ -49,6 +51,8 @@ This skill encodes the non-negotiable security invariants, workspace layout, and
      - stored encrypted entries (`purpose: "entry_access"`, `resourceId: entryId`)
      - keypair export / private key download (`purpose: "key_export"`, `resourceId: keyPairId`)
      - decryption using a Vault-stored file, entry, or keypair (`purpose: "vault_decrypt"`, `resourceId: targetId`)
+     - creating an email magic-link share (`purpose: "share_create"`, `resourceId: resourceId`)
+     - claiming an email magic-link share (`purpose: "share_claim"`, `resourceId: shareId`)
      requires a valid `stepUpToken` minted by `vault-mfa` after **server-side** `ctx.blocks.mfa.verify(...)` succeeds.
    - Grants are HMAC-SHA256 signed, expire in 5 minutes, are stored in `mr_vault_mfa_grants` (hashed `jti`), and are consumed atomically (single-use).
    - Wrong user, wrong purpose, wrong resourceId, expired grant, replayed grant, or invalid signature fails closed with `403 MFA_STEP_UP_REQUIRED`.
@@ -59,7 +63,7 @@ This skill encodes the non-negotiable security invariants, workspace layout, and
    - Proxy encrypted file downloads through `vault-files` so every download enforces MFA and emits a `VaultAuditLog` record.
 
 6. **Owner-only Data Gateway RLS.**
-   - Schemas `VaultEntry`, `VaultKeyPair`, `VaultFile`, and `VaultAuditLog` all use `accessLevel: 3` (`Custom`) with owner-only allow policies (`ownerUserId == UserId` / `actorUserId == UserId`).
+   - Schemas `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, and `VaultAuditLog` all use `accessLevel: 3` (`Custom`) with owner-only allow policies (`CreatedBy == UserId`).
    - `VaultAuditLog` has no EDIT or DELETE allow policies (append-only).
    - Never switch a schema to `Public` (`2`) or plain `User` (`1`).
 

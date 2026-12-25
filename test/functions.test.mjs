@@ -18,6 +18,7 @@ let mfaMod;
 let valMod;
 let auditMod;
 let zipMod;
+let shareMod;
 
 async function loadTsModule(relPath, outName) {
   const entry = path.resolve("functions-app/lib", relPath);
@@ -36,7 +37,7 @@ async function loadTsModule(relPath, outName) {
 
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-fn-test-"));
-  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod] = await Promise.all([
+  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod] = await Promise.all([
     loadTsModule("crypto.ts", "crypto.mjs"),
     loadTsModule("pqc.ts", "pqc.mjs"),
     loadTsModule("envelope.ts", "envelope.mjs"),
@@ -44,6 +45,7 @@ before(async () => {
     loadTsModule("validation.ts", "validation.mjs"),
     loadTsModule("audit.ts", "audit.mjs"),
     loadTsModule("zip.ts", "zip.mjs"),
+    loadTsModule("share.ts", "share.mjs"),
   ]);
 });
 
@@ -219,6 +221,8 @@ describe("validation, audit redaction, and ZIP packaging", () => {
       salt: "AbCd12345678",
       verificationCode: "123456",
       stepUpToken: "eyJ.sig",
+      magicToken: "share.sig",
+      magicLink: "https://dxtabn-exboa.slsblx.com/share#secret",
       wrappedDek: "base64",
     });
     assert.equal(redacted.action, "key_export");
@@ -226,6 +230,8 @@ describe("validation, audit redaction, and ZIP packaging", () => {
     assert.equal(redacted.salt, "[REDACTED]");
     assert.equal(redacted.verificationCode, "[REDACTED]");
     assert.equal(redacted.stepUpToken, "[REDACTED]");
+    assert.equal(redacted.magicToken, "[REDACTED]");
+    assert.equal(redacted.magicLink, "[REDACTED]");
     assert.equal(redacted.wrappedDek, "[REDACTED]");
 
     assert.equal(zipMod.crc32(enc.encode("123456789")), 0xcbf43926);
@@ -233,5 +239,138 @@ describe("validation, audit redaction, and ZIP packaging", () => {
     assert.equal(zipBytes[0], 0x50); // 'P'
     assert.equal(zipBytes[1], 0x4b); // 'K'
     assert.throws(() => zipMod.createZip([{ name: "../escape.json", data: "{}" }]));
+  });
+});
+
+describe("magic-link email sharing (functions-app/lib/share.ts)", () => {
+  it("signs, verifies, and extracts domain-separated magic share tokens", async () => {
+    const grantSecret = new Uint8Array(crypto.randomBytes(32));
+    const wrongSecret = new Uint8Array(crypto.randomBytes(32));
+    const now = Date.now();
+    const payload = {
+      v: 1,
+      sid: "0123456789abcdef0123456789abcdef",
+      jti: "fedcba9876543210fedcba9876543210",
+      uid: "owner-user-1",
+      rem: "alice@example.com",
+      iat: now,
+      exp: now + 3600_000,
+    };
+
+    const token = await shareMod.signMagicShareToken(payload, grantSecret);
+    const verified = await shareMod.verifyMagicShareToken(token, grantSecret, now + 1000);
+    assert.deepEqual(verified, payload);
+
+    // Must not verify as an MFA step-up token (domain separation via HKDF)
+    assert.equal(await mfaMod.verifyStepUpToken(token, grantSecret, now + 1000), null);
+    assert.equal(await shareMod.verifyMagicShareToken(token, wrongSecret, now + 1000), null);
+    assert.equal(await shareMod.verifyMagicShareToken(token, grantSecret, now + 3601_000), null);
+    assert.equal(await shareMod.verifyMagicShareToken(token + "x", grantSecret, now + 1000), null);
+
+    const url = shareMod.buildMagicShareUrl("https://dxtabn-exboa.slsblx.com", token);
+    assert.equal(url, `https://dxtabn-exboa.slsblx.com/share#${token}`);
+    assert.equal(shareMod.extractMagicTokenInput(url), token);
+    assert.equal(shareMod.extractMagicTokenInput(`https://dxtabn-exboa.slsblx.com/share?share=${token}`), token);
+
+    assert.equal(shareMod.validateRecipientEmail("  Alice@Example.COM "), "alice@example.com");
+    assert.throws(() => shareMod.validateRecipientEmail("not-an-email"));
+    assert.equal(shareMod.validateShareTtlHours(undefined), 24);
+    assert.throws(() => shareMod.validateShareTtlHours(200));
+    assert.equal(shareMod.validateShareMaxUses(3), 3);
+    assert.throws(() => shareMod.validateShareMaxUses(0));
+  });
+
+  it("seals and opens multi-chunk VLTQ payloads and rejects tampering or recipient mismatch", async () => {
+    const masterKek = crypto.randomBytes(32).toString("base64");
+    const wrongKek = crypto.randomBytes(32).toString("base64");
+    const kp = pqcMod.generatePqcKeyPair();
+    const salt = cryptoMod.generateSalt();
+    // Large plaintext (> 400 KiB) so sealing splits into >= 2 chunks
+    const largePlain = crypto.randomBytes(420 * 1024);
+    const vltqPayload = await pqcMod.encryptVltQ(largePlain, "strong-share-password-2026", salt, kp.publicKey);
+
+    const sealed = await shareMod.sealSharePayload(vltqPayload, {
+      shareId: "share-id-0011223344556677",
+      ownerUserId: "owner-1",
+      recipientEmail: "alice@example.com",
+      masterKekBase64: masterKek,
+    });
+    assert.ok(sealed.chunkCount >= 2, "Expected multi-chunk sealed output");
+
+    const opened = await shareMod.openShareChunks(
+      {
+        shareId: "share-id-0011223344556677",
+        ownerUserId: "owner-1",
+        recipientEmail: "alice@example.com",
+        wrappedDek: sealed.wrappedDek,
+        dekIv: sealed.dekIv,
+        kekId: sealed.kekId,
+        payloadSha256: sealed.payloadSha256,
+        chunkCount: sealed.chunkCount,
+        masterKekBase64: masterKek,
+      },
+      sealed.chunks
+    );
+    assert.deepEqual(opened, vltqPayload);
+
+    // Reject wrong recipient AAD, wrong KEK, missing chunk, and tampered chunk
+    await assert.rejects(() =>
+      shareMod.openShareChunks(
+        {
+          shareId: "share-id-0011223344556677",
+          ownerUserId: "owner-1",
+          recipientEmail: "eve@example.com",
+          wrappedDek: sealed.wrappedDek,
+          dekIv: sealed.dekIv,
+          kekId: sealed.kekId,
+          payloadSha256: sealed.payloadSha256,
+          chunkCount: sealed.chunkCount,
+          masterKekBase64: masterKek,
+        },
+        sealed.chunks
+      )
+    );
+    await assert.rejects(() =>
+      shareMod.openShareChunks(
+        {
+          shareId: "share-id-0011223344556677",
+          ownerUserId: "owner-1",
+          recipientEmail: "alice@example.com",
+          wrappedDek: sealed.wrappedDek,
+          dekIv: sealed.dekIv,
+          kekId: sealed.kekId,
+          payloadSha256: sealed.payloadSha256,
+          chunkCount: sealed.chunkCount,
+          masterKekBase64: wrongKek,
+        },
+        sealed.chunks
+      )
+    );
+    await assert.rejects(() =>
+      shareMod.openShareChunks(
+        {
+          shareId: "share-id-0011223344556677",
+          ownerUserId: "owner-1",
+          recipientEmail: "alice@example.com",
+          wrappedDek: sealed.wrappedDek,
+          dekIv: sealed.dekIv,
+          kekId: sealed.kekId,
+          payloadSha256: sealed.payloadSha256,
+          chunkCount: sealed.chunkCount,
+          masterKekBase64: masterKek,
+        },
+        sealed.chunks.slice(0, 1)
+      )
+    );
+
+    // Reject non-VLTQ bytes
+    await assert.rejects(() =>
+      shareMod.sealSharePayload(enc.encode("not-vltq"), {
+        shareId: "share-id-bad",
+        ownerUserId: "owner-1",
+        recipientEmail: "alice@example.com",
+        masterKekBase64: masterKek,
+      })
+    );
   });
 });

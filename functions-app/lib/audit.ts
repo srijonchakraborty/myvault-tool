@@ -4,7 +4,7 @@ export type AuditOutcome = "success" | "denied" | "error";
 export interface AuditEventInput {
   action: string;
   outcome: AuditOutcome;
-  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt";
+  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt" | "share";
   resourceId?: string;
   mfaVerified: boolean;
   reason?: string;
@@ -22,6 +22,9 @@ const REDACTED_KEYS = new Set([
   "verificationcode",
   "code",
   "stepuptoken",
+  "magictoken",
+  "magiclink",
+  "sharetoken",
   "token",
   "authorization",
   "cookie",

@@ -1,0 +1,18 @@
+{
+  "schemaName": "VaultShareLink",
+  "collectionName": "VaultShareLinks",
+  "schemaType": 1,
+  "fields": [
+    { "name": "shareId", "type": "String", "isArray": false },
+    { "name": "resourceType", "type": "String", "isArray": false },
+    { "name": "resourceId", "type": "String", "isArray": false },
+    { "name": "resourceLabel", "type": "String", "isArray": false },
+    { "name": "recipientEmail", "type": "String", "isArray": false },
+    { "name": "keyFingerprint", "type": "String", "isArray": false },
+    { "name": "expiresAt", "type": "DateTime", "isArray": false },
+    { "name": "maxUses", "type": "Int", "isArray": false },
+    { "name": "status", "type": "String", "isArray": false },
+    { "name": "ownerUserId", "type": "String", "isArray": false },
+    { "name": "createdAt", "type": "DateTime", "isArray": false }
+  ]
+}
