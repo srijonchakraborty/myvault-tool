@@ -19,6 +19,7 @@ Branch **`mr-vault`** runs **Mr. Vault** on **SELISE Blocks OS** (project `D3624
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Diagrams, schemas, functions, MFA flow, magic-link sharing flow, and envelope keystore.
 - [docs/GUARDRAILS.md](./docs/GUARDRAILS.md) — Automated and operational security guardrails.
 - [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) — Deployment runbook (including the `mr-vault` ↔ `dev` branch alignment note).
+- [docs/WORKFLOW.md](./docs/WORKFLOW.md) — Change-verification analysis and mandatory agent workflow.
 
 ## Build, Typecheck & Verify
 
@@ -28,6 +29,7 @@ npm run build
 npm run typecheck:functions
 blocks data validate --json
 npm test
+npm run test:e2e
 ```
 
 > **Branch note:** Only branch `mr-vault` carries the SELISE Blocks OS implementation. Before running `blocks release deploy`, see the branch-environment alignment section in [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).

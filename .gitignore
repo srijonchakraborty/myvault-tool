@@ -9,3 +9,5 @@ node_modules/
 .DS_Store
 Thumbs.db
 functions-app/.blocks-types/
+test-results/
+playwright-report/

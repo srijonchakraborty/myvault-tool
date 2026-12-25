@@ -1,0 +1,383 @@
+import { test, expect } from "@playwright/test";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import {
+  FunctionThrowError,
+  compileFunctionsBundle,
+  createInMemoryPlatformState,
+  withStorageFetchMock,
+} from "../helpers/mock-fn-context.mjs";
+
+const DIST_DIR = path.resolve("dist");
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+};
+
+function startDistServer() {
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    let filePath = path.join(DIST_DIR, reqUrl.pathname === "/" ? "index.html" : reqUrl.pathname.slice(1));
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      // Mirror nginx SPA fallback (`try_files $uri $uri/ /index.html;`)
+      filePath = path.join(DIST_DIR, "index.html");
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+    fs.createReadStream(filePath).pipe(res);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+const ROUTE_TO_FN = new Map([
+  ["vault/salt/generate", "vault-salt"],
+  ["vault/mfa/status", "vault-mfa"],
+  ["vault/mfa/challenge", "vault-mfa"],
+  ["vault/mfa/verify", "vault-mfa"],
+  ["vault/keys/list", "vault-keys"],
+  ["vault/keys/generate", "vault-keys"],
+  ["vault/keys/import", "vault-keys"],
+  ["vault/keys/revoke", "vault-keys"],
+  ["vault/keys/export", "vault-keys"],
+  ["vault/encrypt", "vault-encrypt"],
+  ["vault/decrypt", "vault-decrypt"],
+  ["vault/entries/list", "vault-entries"],
+  ["vault/entries/get", "vault-entries"],
+  ["vault/entries/delete", "vault-entries"],
+  ["vault/files/list", "vault-files"],
+  ["vault/files/upload", "vault-files"],
+  ["vault/files/download", "vault-files"],
+  ["vault/files/delete", "vault-files"],
+  ["vault/share/create", "vault-share"],
+  ["vault/share/list", "vault-share"],
+  ["vault/share/inspect", "vault-share"],
+  ["vault/share/claim", "vault-share"],
+  ["vault/share/revoke", "vault-share"],
+  ["vault/audit/list", "vault-audit"],
+]);
+
+let tmpDir;
+let handlers;
+let serverHandle;
+
+test.beforeAll(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-e2e-"));
+  handlers = await compileFunctionsBundle(tmpDir);
+  serverHandle = await startDistServer();
+});
+
+test.afterAll(async () => {
+  if (serverHandle?.server) {
+    await new Promise((resolve) => serverHandle.server.close(resolve));
+  }
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) {
+  await context.route("https://blocksapi.slsblx.com/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+
+    if (url.pathname.includes("/iam/v4/idp/initiate")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          redirect_uri: `${serverHandle.baseUrl}/login/callback?code=e2e-code&state=e2e-state`,
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/idp/callback")) {
+      const user = getActiveUser();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            access_token: `tok-${user.userId}`,
+            refresh_token: `ref-${user.userId}`,
+            expires_in: 900,
+          },
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/me")) {
+      const auth = req.headers()["authorization"] || "";
+      if (!auth.startsWith("Bearer tok-")) {
+        return route.fulfill({ status: 401, body: JSON.stringify({ message: "Unauthorized" }) });
+      }
+      const user = getActiveUser();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            itemId: user.userId,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            email: user.email,
+            userName: user.email,
+            roles: { default: ["clouduser"] },
+          },
+        }),
+      });
+    }
+
+    if (url.pathname.includes("/iam/v4/auth/logout")) {
+      setActiveUser(null);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ isSuccess: true }) });
+    }
+
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ isSuccess: true }) });
+  });
+
+  await context.route("https://os.seliseblocks.com/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const fnPath = url.pathname.replace(/^\/api\/fn\//, "");
+    const fnId = ROUTE_TO_FN.get(fnPath);
+    if (!fnId || !handlers[fnId]) {
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ code: "FN_ROUTE_NOT_FOUND", message: `Unknown route ${fnPath}`, fix: "", requestId: "e2e-404" }),
+      });
+    }
+
+    const activeUser = getActiveUser();
+    const authHeader = req.headers()["authorization"] || "";
+    const caller = activeUser && authHeader.includes(`tok-${activeUser.userId}`) ? activeUser : null;
+    const rawBody = req.postData() || "{}";
+    let bodyObj = {};
+    try {
+      bodyObj = JSON.parse(rawBody);
+    } catch {
+      bodyObj = {};
+    }
+
+    const ctx = state.makeContext(caller, {
+      functionId: fnId,
+      path: url.pathname,
+      headers: { origin: "https://dxtabn-exboa.slsblx.com" },
+    });
+
+    try {
+      const result = await withStorageFetchMock(state, () => handlers[fnId](bodyObj, ctx));
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(result ?? {}),
+      });
+    } catch (err) {
+      if (err instanceof FunctionThrowError) {
+        return route.fulfill({
+          status: err.status,
+          contentType: "application/json",
+          body: JSON.stringify({
+            code: err.code,
+            message: err.message,
+            fix: err.fix || "",
+            requestId: ctx.requestId,
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "FN_ERROR",
+          message: err instanceof Error ? err.message : "Function error",
+          fix: "",
+          requestId: ctx.requestId,
+        }),
+      });
+    }
+  });
+}
+
+async function completeMfaModal(page, otp) {
+  const modal = page.locator("#mfa-modal");
+  await expect(modal).toBeVisible();
+  await page.click("#mfa-send-btn");
+  await expect(page.locator("#mfa-confirm-btn")).toBeEnabled();
+  await page.fill("#mfa-modal-code", otp);
+  await page.click("#mfa-confirm-btn");
+  await expect(modal).toBeHidden();
+}
+
+test("Mr. Vault full E2E: SSO login, keygen, VLTQ encrypt/decrypt, MFA step-up, and email magic-link sharing", async ({ browser }) => {
+  const state = createInMemoryPlatformState();
+  const alice = { userId: "alice-1", firstName: "Alice", lastName: "Vault", displayName: "Alice Vault", email: "alice@example.com" };
+  const bob = { userId: "bob-2", firstName: "Bob", lastName: "Recipient", displayName: "Bob Recipient", email: "bob@example.com" };
+  const eve = { userId: "eve-3", firstName: "Eve", lastName: "Intruder", displayName: "Eve Intruder", email: "eve@example.com" };
+
+  // --- 1. Alice signs in via OIDC SSO, generates keypair, encrypts & shares via magic link ---
+  const aliceCtx = await browser.newContext();
+  let aliceCurrent = alice;
+  await attachBlocksRoutes(aliceCtx, state, () => aliceCurrent, (u) => { aliceCurrent = u; });
+  const page = await aliceCtx.newPage();
+
+  // Verify zero crypto.subtle calls in browser
+  await page.addInitScript(() => {
+    const orig = window.crypto?.subtle?.encrypt;
+    if (window.crypto?.subtle) {
+      window.crypto.subtle.encrypt = () => {
+        throw new Error("GUARDRAIL VIOLATION: browser called crypto.subtle.encrypt!");
+      };
+    }
+    void orig;
+  });
+
+  await page.goto(serverHandle.baseUrl);
+  await expect(page.locator("#login-view")).toBeVisible();
+  await page.click("#sso-login-btn");
+  await expect(page.locator("#app-view")).toBeVisible();
+  await expect(page.locator("#signed-in-user")).toHaveText("Alice Vault");
+
+  // Generate PQC keypair in Keys tab
+  await page.click("#tab-keys");
+  await page.fill("#key-label", "E2E Primary Key");
+  await page.click("#key-gen-btn");
+  await expect(page.locator("#keys-status")).toContainText('Sealed "E2E Primary Key"');
+  await expect(page.locator("#keys-tab-count")).toHaveText("1");
+
+  // Encrypt & save VLTQ text entry in Encrypt / Decrypt tab
+  await page.click("#tab-crypto");
+  await page.fill("#password", "e2e-strong-password-2026");
+  await page.click("#gen-salt-btn");
+  await expect(page.locator("#salt-count")).toHaveText("12/12");
+  const saltValue = await page.inputValue("#salt");
+  expect(saltValue).toHaveLength(12);
+
+  await page.fill("#input", "Classified E2E VLTQ Payload");
+  await page.fill("#save-label", "Launch Codes");
+  await page.click("#enc-btn");
+  await expect(page.locator("#status")).toContainText('Encrypted (VLTQ) and saved entry "Launch Codes"');
+
+  // Decrypt saved entry with MFA step-up modal
+  await page.click("#tab-storage");
+  await page.locator("#entries-list .saved-item button", { hasText: "Decrypt" }).click();
+  await expect(page.locator("#tab-crypto")).toHaveAttribute("aria-selected", "true");
+  await page.fill("#password", "e2e-strong-password-2026");
+  await page.fill("#salt", saltValue);
+  await page.click("#dec-btn");
+  await completeMfaModal(page, state.expectedOtp);
+  await expect(page.locator("#output")).toHaveValue("Classified E2E VLTQ Payload");
+
+  // Share saved entry via Email Magic Link
+  await page.click("#tab-storage");
+  await page.locator("#entries-list .saved-item button", { hasText: "Share (Email)" }).click();
+  await expect(page.locator("#share-modal")).toBeVisible();
+  await page.fill("#share-recipient-email", "bob@example.com");
+  await page.click("#share-create-btn");
+  await completeMfaModal(page, state.expectedOtp);
+  await expect(page.locator("#share-modal-status")).toContainText("Magic link emailed to bob@example.com");
+  const magicLink = await page.inputValue("#share-link-output");
+  expect(magicLink).toContain("/share#");
+  await page.click("#share-close-btn");
+
+  // Rewrite origin in magic link to local E2E test server preserving /share#<token>
+  const parsedMagic = new URL(magicLink);
+  const localMagicUrl = `${serverHandle.baseUrl}${parsedMagic.pathname}${parsedMagic.hash}`;
+
+  // Verify Sent Magic Links shows active 0/1 link
+  await expect(page.locator("#shares-list")).toContainText("Launch Codes → bob@example.com");
+  await expect(page.locator("#shares-list")).toContainText("Claims 0/1");
+  await aliceCtx.close();
+
+  // --- 2. Eve (wrong recipient) attempts to open Bob's magic link -> 403 mismatch ---
+  const eveCtx = await browser.newContext();
+  let eveCurrent = eve;
+  await attachBlocksRoutes(eveCtx, state, () => eveCurrent, (u) => { eveCurrent = u; });
+  const evePage = await eveCtx.newPage();
+  await evePage.goto(localMagicUrl);
+  await expect(evePage.locator("#login-status")).toContainText("Magic link detected");
+  await evePage.click("#sso-login-btn");
+  await expect(evePage.locator("#claim-status")).toContainText("Sign in with bob@example.com");
+  await eveCtx.close();
+
+  // --- 3. Bob opens magic link -> preserved across OIDC SSO -> MFA step-up -> claims VLTQ ciphertext ---
+  const bobCtx = await browser.newContext();
+  let bobCurrent = bob;
+  await attachBlocksRoutes(bobCtx, state, () => bobCurrent, (u) => { bobCurrent = u; });
+  const bobPage = await bobCtx.newPage();
+  await bobPage.goto(localMagicUrl);
+  await bobPage.click("#sso-login-btn");
+  await expect(bobPage.locator("#claim-preview-box")).toBeVisible();
+  await expect(bobPage.locator("#claim-preview-summary")).toContainText("Launch Codes");
+  await bobPage.click("#claim-now-btn");
+  await completeMfaModal(bobPage, state.expectedOtp);
+
+  await expect(bobPage.locator("#tab-crypto")).toHaveAttribute("aria-selected", "true");
+  const claimedCiphertext = await bobPage.inputValue("#input");
+  expect(claimedCiphertext.length).toBeGreaterThan(200);
+  await expect(bobPage.locator("#status")).toContainText('Claimed shared VLTQ entry "Launch Codes"');
+  await bobCtx.close();
+
+  // --- 4. Alice tests MFA-gated key export (.zip), private file upload/download, and share revocation ---
+  const aliceCtx2 = await browser.newContext();
+  let alice2Current = alice;
+  await attachBlocksRoutes(aliceCtx2, state, () => alice2Current, (u) => { alice2Current = u; });
+  const page2 = await aliceCtx2.newPage();
+  await page2.goto(serverHandle.baseUrl);
+  await page2.click("#sso-login-btn");
+  await expect(page2.locator("#app-view")).toBeVisible();
+
+  // Export keypair .zip via MFA step-up
+  await page2.click("#tab-keys");
+  const zipDownloadPromise = page2.waitForEvent("download");
+  await page2.locator("#keys-list .saved-item button", { hasText: "Export .zip (MFA)" }).click();
+  await completeMfaModal(page2, state.expectedOtp);
+  const zipDownload = await zipDownloadPromise;
+  expect(zipDownload.suggestedFilename()).toContain("-keypair.zip");
+
+  // Encrypt & store a file in Private Blocks Data Storage, then download via MFA step-up
+  await page2.click("#tab-crypto");
+  await page2.locator("#vault-key-select").selectOption({ index: 1 });
+  await page2.fill("#password", "e2e-file-password-2026");
+  await page2.click("#gen-salt-btn");
+  await page2.setInputFiles("#file", {
+    name: "secret-doc.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Confidential E2E File Bytes"),
+  });
+  await page2.click("#enc-btn");
+  await expect(page2.locator("#status")).toContainText("Encrypted file stored in Private Blocks Data Storage");
+
+  await page2.click("#tab-storage");
+  const fileDownloadPromise = page2.waitForEvent("download");
+  await page2.locator("#files-list .saved-item button", { hasText: "Download (MFA)" }).click();
+  await completeMfaModal(page2, state.expectedOtp);
+  const fileDownload = await fileDownloadPromise;
+  expect(fileDownload.suggestedFilename()).toMatch(/\.vault$/);
+
+  // Create a 2-use file share and immediately revoke it
+  await page2.locator("#files-list .saved-item button", { hasText: "Share (Email)" }).click();
+  await page2.fill("#share-recipient-email", "bob@example.com");
+  await page2.selectOption("#share-max-uses", "3");
+  await page2.click("#share-create-btn");
+  await completeMfaModal(page2, state.expectedOtp);
+  await expect(page2.locator("#share-modal-status")).toContainText("Magic link emailed to bob@example.com");
+  await page2.click("#share-close-btn");
+
+  page2.once("dialog", (d) => d.accept());
+  await page2.locator("#shares-list .saved-item button", { hasText: "Revoke" }).first().click();
+  await expect(page2.locator("#shares-status")).toContainText("Revoked magic link");
+  await expect(page2.locator("#shares-list")).toContainText("revoked");
+
+  // Verify Audit tab renders recorded events
+  await page2.click("#tab-audit");
+  await expect(page2.locator("#audit-tbody")).toContainText("share_revoke");
+  await aliceCtx2.close();
+});

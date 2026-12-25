@@ -4,17 +4,27 @@ These guardrails are mandatory on branch `mr-vault`. Automated checks live in [t
 
 ## 1. Automated Guardrails (CI / `npm test`)
 
-| ID | Rule | How Enforced |
-|---|---|---|
-| G-01 | Zero cryptography libraries or Web Crypto calls in `src/` or `dist/` (`@noble/post-quantum`, `ml_kem768_x25519`, `PBKDF2`, `HKDF`, `crypto.subtle`, `AES-GCM`). | `test/guardrails.test.mjs` |
-| G-02 | Zero raw `fetch`/`curl` calls to `api.seliseblocks.com` in `src/` or `dist/`. All calls use `@seliseblocks/client`. | `test/guardrails.test.mjs` |
-| G-03 | Every handler in `functions-app/functions/*.ts` uses `export default async function (input, ctx)` (prevents `FN_FIREWALL_REFUSED`). | `test/guardrails.test.mjs` |
-| G-04 | Zero blocked Node built-in modules (`http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `child_process`, `worker_threads`, `cluster`, `vm`, `inspector`, `v8`, `module`, `repl`, `wasi`, `trace_events`) in `functions-app/`. | `test/guardrails.test.mjs` |
-| G-05 | Zero hardcoded secrets, private keys, JWTs, or client secrets in `src/`, `dist/`, `functions-app/`, or `blocks/`. | `test/guardrails.test.mjs` |
-| G-06 | `blocks/data/rules.json` enforces `accessLevel: 3` (`Custom`) on all `Vault*` schemas (`VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultAuditLog`) with allow policies — never `Public` (`2`) or `User` (`1`). | `test/guardrails.test.mjs` + `blocks data validate` |
-| G-07 | `AGENTS.md` preserves exactly one `<!-- blocks-skills:start -->` and one `<!-- blocks-skills:end -->`, with zero leaked `blocks-skills:distributable` markers. | `test/guardrails.test.mjs` |
-| G-08 | `functions-app/.blocks/functions/*.json` never sets `visibility: "public"` for any vault endpoint. | `test/guardrails.test.mjs` |
-| G-09 | `public/index.html` and `dist/index.html` use root-absolute asset URLs (`/style.css`, `/app.js`) so nested SPA routes (`/login/callback`, `/share`) load assets cleanly. | `test/guardrails.test.mjs` |
+| ID | Guardrail Name | Rule | How Enforced |
+|---|---|---|---|
+| G-01 | **Zero Frontend Cryptography** | Zero cryptography libraries or Web Crypto calls in `src/` or `dist/` (`@noble/post-quantum`, `ml_kem768_x25519`, `PBKDF2`, `HKDF`, `crypto.subtle`, `AES-GCM`). | `test/guardrails.test.mjs` |
+| G-02 | **SDK-Only Platform Requests** | Zero raw `fetch`/`curl` calls to `api.seliseblocks.com` in `src/` or `dist/`. All calls use `@seliseblocks/client`. | `test/guardrails.test.mjs` |
+| G-03 | **Firewall-Safe Function Exports** | Every handler in `functions-app/functions/*.ts` uses `export default async function (input, ctx)` (prevents `FN_FIREWALL_REFUSED`). | `test/guardrails.test.mjs` |
+| G-04 | **No Blocked Node Built-ins** | Zero blocked Node built-in modules (`http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `child_process`, `worker_threads`, `cluster`, `vm`, `inspector`, `v8`, `module`, `repl`, `wasi`, `trace_events`) in `functions-app/`. | `test/guardrails.test.mjs` |
+| G-05 | **No Hardcoded Secrets or Tokens** | Zero hardcoded secrets, private keys, JWTs, or client secrets in `src/`, `dist/`, `functions-app/`, or `blocks/`. | `test/guardrails.test.mjs` |
+| G-06 | **Owner-Only Data Gateway RLS** | `blocks/data/rules.json` enforces `accessLevel: 3` (`Custom`) on all `Vault*` schemas (`VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultAuditLog`) with allow policies — never `Public` (`2`) or `User` (`1`). | `test/guardrails.test.mjs` + `blocks data validate` |
+| G-07 | **Intact Agent Rules & Docs Structure** | `AGENTS.md` preserves exactly one `<!-- blocks-skills:start -->` and one `<!-- blocks-skills:end -->`, with zero leaked `blocks-skills:distributable` markers. | `test/guardrails.test.mjs` |
+| G-08 | **Authenticated-Only Vault Functions** | `functions-app/.blocks/functions/*.json` never sets `visibility: "public"` for any vault endpoint. | `test/guardrails.test.mjs` |
+| G-09 | **Root-Absolute SPA Asset URLs** | `public/index.html` and `dist/index.html` use root-absolute asset URLs (`/style.css`, `/app.js`) so nested SPA routes (`/login/callback`, `/share`) load assets cleanly. | `test/guardrails.test.mjs` |
+| G-10 | **Full Module & Handler Test Coverage** | Every backend library (`functions-app/lib/*.ts`), every handler (`functions-app/functions/*.ts`), and every frontend SDK module (`src/lib/blocks/*.ts`) has corresponding unit/handler test coverage in `test/`. | `test/guardrails.test.mjs` |
+| G-11 | **Playwright Browser E2E & Zero-Crypto Trap** | `playwright.config.ts`, `test/e2e/*.spec.ts`, `test:e2e` / `test:all` scripts, `@playwright/test`, and browser zero-crypto assertions exist and stay intact. | `test/guardrails.test.mjs` |
+| G-12 | **Pre-Ship Verification Workflow Gate** | `docs/WORKFLOW.md` and `.agents/workflows/change-verification.md` exist and require build, typecheck, `blocks data validate`, unit/guardrail tests, and Playwright E2E before push/deploy. | `test/guardrails.test.mjs` |
+
+## 1b. Unit Test & Playwright E2E Guardrails
+
+- **Real compiled backend & `dist/` artifacts:** `test/handlers.test.mjs` and `test/e2e/mr-vault.spec.ts` compile the real TypeScript sources (`functions-app/` and `dist/`) via `esbuild` instead of testing mocked business logic.
+- **No live cloud secrets in tests:** Unit and Playwright tests generate ephemeral random test keys at runtime and never read or hardcode production secrets, tokens, or user passwords.
+- **Browser zero-crypto assertion:** `test/e2e/mr-vault.spec.ts` injects a runtime trap on `window.crypto.subtle.encrypt` so any accidental frontend cryptography fails Playwright immediately.
+- **Single-source test runner scripts:** Run `npm test` for unit + handler + frontend + guardrail suites and `npm run test:e2e` (or `npm run test:all`) for Playwright E2E.
 
 ## 2. Cryptographic Guardrails
 

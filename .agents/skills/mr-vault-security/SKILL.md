@@ -82,7 +82,10 @@ npm run build
 npm run typecheck:functions
 blocks data validate --json
 npm test
+npm run test:e2e
 ```
+
+Follow [.agents/workflows/change-verification.md](../../workflows/change-verification.md) and [docs/WORKFLOW.md](../../../docs/WORKFLOW.md) on every change.
 
 For cloud mutations, follow the two-step discipline:
 1. Run with `--dry-run --json` and inspect output.

@@ -9,13 +9,18 @@
   "scripts": {
     "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist',{recursive:true,force:true});\" && tsc --noEmit && esbuild src/app.ts --bundle --format=esm --target=es2022 --outfile=dist/app.js && node --input-type=module -e \"import fs from 'node:fs'; fs.cpSync('public','dist',{recursive:true,filter:s=>!s.endsWith('web.config')});\"",
     "typecheck:functions": "tsc -p functions-app/tsconfig.json --noEmit",
-    "test": "node --test test/functions.test.mjs test/guardrails.test.mjs"
+    "test": "node --test test/functions.test.mjs test/handlers.test.mjs test/frontend.test.mjs test/guardrails.test.mjs",
+    "test:unit": "node --test test/functions.test.mjs test/handlers.test.mjs test/frontend.test.mjs",
+    "test:guardrails": "node --test test/guardrails.test.mjs",
+    "test:e2e": "playwright test",
+    "test:all": "npm run build && npm run typecheck:functions && npm test && npm run test:e2e"
   },
   "dependencies": {
     "@seliseblocks/client": "^0.5.0"
   },
   "devDependencies": {
     "@noble/post-quantum": "^0.8.1",
+    "@playwright/test": "^1.66.1",
     "esbuild": "^0.28.2",
     "typescript": "^5.7.0"
   }

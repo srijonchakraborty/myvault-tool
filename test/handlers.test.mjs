@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import {
+  compileFunctionsBundle,
+  createInMemoryPlatformState,
+  withStorageFetchMock,
+} from "./helpers/mock-fn-context.mjs";
+
+let tmpDir;
+let handlers;
+
+async function mintStepUp(state, user, purpose, resourceId) {
+  const ctx = state.makeContext(user, { functionId: "vault-mfa", path: "/api/fn/vault/mfa/challenge" });
+  const ch = await handlers["vault-mfa"]({ action: "challenge", purpose, resourceId, mfaType: 2 }, ctx);
+  const v = await handlers["vault-mfa"](
+    { action: "verify", challengeId: ch.challengeId, verificationCode: state.expectedOtp },
+    state.makeContext(user, { functionId: "vault-mfa", path: "/api/fn/vault/mfa/verify" })
+  );
+  return v.stepUpToken;
+}
+
+before(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-handlers-test-"));
+  handlers = await compileFunctionsBundle(tmpDir);
+});
+
+after(() => {
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", () => {
+  it("runs vault-salt and vault-mfa status/challenge/verify", async () => {
+    const state = createInMemoryPlatformState();
+    const alice = { userId: "alice-1", email: "alice@example.com", displayName: "Alice" };
+
+    await assert.rejects(() => handlers["vault-salt"]({}, state.makeContext(null)), (e) => e.code === "FN_NO_TOKEN");
+    const saltRes = await handlers["vault-salt"]({}, state.makeContext(alice));
+    assert.equal(saltRes.length, 12);
+    assert.match(saltRes.salt, /^[A-Za-z0-9]{12}$/);
+
+    const status = await handlers["vault-mfa"]({ action: "status" }, state.makeContext(alice));
+    assert.equal(status.userId, "alice-1");
+    assert.equal(status.stepUpEnabled, true);
+    assert.ok(status.purposes.includes("share_create"));
+    assert.ok(status.purposes.includes("share_claim"));
+  });
+
+  it("runs vault-keys generate, import, list, revoke, and MFA-gated export", async () => {
+    const state = createInMemoryPlatformState();
+    const alice = { userId: "alice-1", email: "alice@example.com", displayName: "Alice" };
+    const bob = { userId: "bob-2", email: "bob@example.com", displayName: "Bob" };
+
+    const gen = await handlers["vault-keys"](
+      { action: "generate", label: "Alice Key", passphrase: "key-passphrase-2026" },
+      state.makeContext(alice)
+    );
+    assert.equal(gen.item.hasPassphraseLayer, true);
+
+    const listAlice = await handlers["vault-keys"]({ action: "list" }, state.makeContext(alice));
+    const listBob = await handlers["vault-keys"]({ action: "list" }, state.makeContext(bob));
+    assert.equal(listAlice.items.length, 1);
+    assert.equal(listBob.items.length, 0);
+
+    // Export fails without MFA
+    await assert.rejects(
+      () => handlers["vault-keys"]({ action: "export", keyPairId: gen.item.id }, state.makeContext(alice)),
+      (e) => e.code === "MFA_STEP_UP_REQUIRED"
+    );
+
+    const exportToken = await mintStepUp(state, alice, "key_export", gen.item.id);
+    const exported = await handlers["vault-keys"](
+      { action: "export", keyPairId: gen.item.id, stepUpToken: exportToken, passphrase: "key-passphrase-2026" },
+      state.makeContext(alice)
+    );
+    assert.equal(exported.contentType, "application/zip");
+    assert.ok(Buffer.from(exported.zipBase64, "base64").subarray(0, 2).toString() === "PK");
+
+    const revoked = await handlers["vault-keys"]({ action: "revoke", keyPairId: gen.item.id }, state.makeContext(alice));
+    assert.equal(revoked.status, "revoked");
+  });
+
+  it("runs vault-encrypt, vault-entries, vault-files, vault-decrypt, and vault-audit with RLS & MFA", async () => {
+    const state = createInMemoryPlatformState();
+    const alice = { userId: "alice-1", email: "alice@example.com", displayName: "Alice" };
+    const bob = { userId: "bob-2", email: "bob@example.com", displayName: "Bob" };
+
+    const kp = await handlers["vault-keys"]({ action: "generate", label: "Main Key" }, state.makeContext(alice));
+    const salt = (await handlers["vault-salt"]({}, state.makeContext(alice))).salt;
+
+    // 1. Encrypt & save text entry
+    const encText = await handlers["vault-encrypt"](
+      {
+        plaintext: "top-secret-vault-note",
+        saveLabel: "My Note",
+        password: "master-vault-password",
+        salt,
+        keyPairId: kp.item.id,
+      },
+      state.makeContext(alice)
+    );
+    assert.equal(encText.saved, true);
+    assert.equal(encText.format, "VLTQ");
+
+    // 2. Entry list + MFA-gated get + cross-user denial
+    const entries = await handlers["vault-entries"]({ action: "list" }, state.makeContext(alice));
+    assert.equal(entries.items.length, 1);
+    const entryId = entries.items[0].id;
+    await assert.rejects(
+      () => handlers["vault-entries"]({ action: "get", entryId }, state.makeContext(alice)),
+      (e) => e.code === "MFA_STEP_UP_REQUIRED"
+    );
+    const getTok = await mintStepUp(state, alice, "entry_access", entryId);
+    const gotEntry = await handlers["vault-entries"]({ action: "get", entryId, stepUpToken: getTok }, state.makeContext(alice));
+    assert.equal(gotEntry.item.encryption, encText.ciphertextBase64);
+    assert.equal((await handlers["vault-entries"]({ action: "list" }, state.makeContext(bob))).items.length, 0);
+
+    // 3. Decrypt stored entry with MFA step-up
+    const decTok = await mintStepUp(state, alice, "vault_decrypt", entryId);
+    const decText = await handlers["vault-decrypt"](
+      {
+        entryId,
+        keyPairId: kp.item.id,
+        stepUpToken: decTok,
+        password: "master-vault-password",
+        salt,
+      },
+      state.makeContext(alice)
+    );
+    assert.equal(decText.plaintext, "top-secret-vault-note");
+
+    // 4. Encrypt & store file + MFA-gated download + decrypt file
+    await withStorageFetchMock(state, async () => {
+      const encFile = await handlers["vault-encrypt"](
+        {
+          fileBase64: Buffer.from("secret-binary-document").toString("base64"),
+          fileName: "report.txt",
+          mimeType: "text/plain",
+          saveToStorage: true,
+          password: "master-vault-password",
+          salt,
+          keyPairId: kp.item.id,
+        },
+        state.makeContext(alice)
+      );
+      assert.equal(encFile.saved, true);
+      const vaultFileId = encFile.vaultFile.id;
+
+      const dlTok = await mintStepUp(state, alice, "file_download", vaultFileId);
+      const dlRes = await handlers["vault-files"](
+        { action: "download", vaultFileId, stepUpToken: dlTok },
+        state.makeContext(alice)
+      );
+      assert.equal(dlRes.sha256, encFile.vaultFile.sha256);
+
+      const decFileTok = await mintStepUp(state, alice, "vault_decrypt", vaultFileId);
+      const decFile = await handlers["vault-decrypt"](
+        {
+          vaultFileId,
+          keyPairId: kp.item.id,
+          stepUpToken: decFileTok,
+          password: "master-vault-password",
+          salt,
+        },
+        state.makeContext(alice)
+      );
+      assert.equal(Buffer.from(decFile.fileBase64, "base64").toString("utf8"), "secret-binary-document");
+
+      // Delete file & entry
+      await handlers["vault-files"]({ action: "delete", vaultFileId }, state.makeContext(alice));
+      await handlers["vault-entries"]({ action: "delete", entryId }, state.makeContext(alice));
+    });
+
+    // 5. Audit log contains Alice's events only
+    const auditAlice = await handlers["vault-audit"]({}, state.makeContext(alice));
+    const auditBob = await handlers["vault-audit"]({}, state.makeContext(bob));
+    assert.ok(auditAlice.items.length >= 6);
+    assert.equal(auditBob.items.length, 0);
+  });
+
+  it("runs vault-share create, mail delivery, inspect, recipient binding, MFA claim, exhaustion, and revoke", async () => {
+    const state = createInMemoryPlatformState();
+    const alice = { userId: "alice-1", email: "alice@example.com", displayName: "Alice" };
+    const bob = { userId: "bob-2", email: "bob@example.com", displayName: "Bob" };
+    const eve = { userId: "eve-3", email: "eve@example.com", displayName: "Eve" };
+
+    const kp = await handlers["vault-keys"]({ action: "generate", label: "Bob/Shared Key" }, state.makeContext(alice));
+    const salt = (await handlers["vault-salt"]({}, state.makeContext(alice))).salt;
+    const encText = await handlers["vault-encrypt"](
+      {
+        plaintext: "shared-secret-via-magic-link",
+        saveLabel: "Shared Secret",
+        password: "shared-password-2026",
+        salt,
+        keyPairId: kp.item.id,
+      },
+      state.makeContext(alice)
+    );
+    const entryId = encText.entry.id;
+
+    // Create single-use magic link to Bob
+    const shareCreateTok = await mintStepUp(state, alice, "share_create", entryId);
+    const created = await handlers["vault-share"](
+      {
+        action: "create",
+        resourceType: "entry",
+        resourceId: entryId,
+        recipientEmail: "Bob@Example.com",
+        expiresInHours: 24,
+        maxUses: 1,
+        sendEmail: true,
+        stepUpToken: shareCreateTok,
+      },
+      state.makeContext(alice)
+    );
+    assert.equal(created.emailSent, true);
+    assert.equal(state.sentMails.length, 1);
+    assert.equal(state.sentMails[0].purpose, "VaultMagicShareLink");
+    assert.deepEqual(state.sentMails[0].to, ["bob@example.com"]);
+    assert.match(created.magicLink, /^https:\/\/dxtabn-exboa\.slsblx\.com\/share#/);
+
+    // List never leaks tokenHash or wrappedDek
+    const sentList = await handlers["vault-share"]({ action: "list" }, state.makeContext(alice));
+    assert.equal(sentList.items.length, 1);
+    assert.equal("tokenHash" in sentList.items[0], false);
+    assert.equal("wrappedDek" in sentList.items[0], false);
+
+    // Eve cannot inspect or claim Bob's magic link
+    await assert.rejects(
+      () => handlers["vault-share"]({ action: "inspect", magicToken: created.magicLink }, state.makeContext(eve)),
+      (e) => e.code === "VAULT_SHARE_RECIPIENT_MISMATCH"
+    );
+
+    // Bob inspects (does not consume a claim)
+    const inspected = await handlers["vault-share"](
+      { action: "inspect", magicToken: created.magicLink },
+      state.makeContext(bob)
+    );
+    assert.equal(inspected.share.status, "active");
+    assert.equal(inspected.share.remainingUses, 1);
+
+    // Bob must pass MFA step-up to claim
+    await assert.rejects(
+      () => handlers["vault-share"]({ action: "claim", magicToken: created.magicLink }, state.makeContext(bob)),
+      (e) => e.code === "MFA_STEP_UP_REQUIRED"
+    );
+
+    const claimTok = await mintStepUp(state, bob, "share_claim", created.share.shareId);
+    const claimed = await handlers["vault-share"](
+      { action: "claim", magicToken: created.magicLink, stepUpToken: claimTok },
+      state.makeContext(bob)
+    );
+    assert.equal(claimed.mode, "entry");
+    assert.equal(claimed.ciphertextBase64, encText.ciphertextBase64);
+    assert.equal(claimed.remainingUses, 0);
+
+    // Second claim attempt fails because maxUses=1 is exhausted
+    const claimTok2 = await mintStepUp(state, bob, "share_claim", created.share.shareId);
+    await assert.rejects(
+      () => handlers["vault-share"]({ action: "claim", magicToken: created.magicLink, stepUpToken: claimTok2 }, state.makeContext(bob)),
+      (e) => e.code === "VAULT_SHARE_EXHAUSTED"
+    );
+
+    // File share + mail failure fallback + revoke
+    await withStorageFetchMock(state, async () => {
+      const encFile = await handlers["vault-encrypt"](
+        {
+          fileBase64: Buffer.from("file-to-share").toString("base64"),
+          fileName: "contract.pdf",
+          saveToStorage: true,
+          password: "shared-password-2026",
+          salt,
+          keyPairId: kp.item.id,
+        },
+        state.makeContext(alice)
+      );
+      state.mailMode = "fail";
+      const fileShareTok = await mintStepUp(state, alice, "share_create", encFile.vaultFile.id);
+      const fileShare = await handlers["vault-share"](
+        {
+          action: "create",
+          resourceType: "file",
+          resourceId: encFile.vaultFile.id,
+          recipientEmail: "bob@example.com",
+          maxUses: 2,
+          sendEmail: true,
+          stepUpToken: fileShareTok,
+        },
+        state.makeContext(alice)
+      );
+      assert.equal(fileShare.emailSent, false);
+      assert.ok(fileShare.emailWarning);
+
+      // Revoking immediately deletes sealed chunks and blocks claim
+      const revoked = await handlers["vault-share"](
+        { action: "revoke", shareId: fileShare.share.shareId },
+        state.makeContext(alice)
+      );
+      assert.equal(revoked.status, "revoked");
+      const bobTok = await mintStepUp(state, bob, "share_claim", fileShare.share.shareId);
+      await assert.rejects(
+        () => handlers["vault-share"]({ action: "claim", magicToken: fileShare.magicLink, stepUpToken: bobTok }, state.makeContext(bob)),
+        (e) => e.code === "VAULT_SHARE_REVOKED"
+      );
+    });
+  });
+});

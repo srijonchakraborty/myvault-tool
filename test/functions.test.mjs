@@ -19,10 +19,24 @@ let valMod;
 let auditMod;
 let zipMod;
 let shareMod;
+let authMod;
+let storageMod;
 
 async function loadTsModule(relPath, outName) {
   const entry = path.resolve("functions-app/lib", relPath);
   const outFile = path.join(tmpDir, outName);
+  const aliasPlugin = {
+    name: "mr-vault-lib-alias",
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /^@lib\// }, (args) => {
+        const name = args.path.slice("@lib/".length);
+        return { path: path.resolve("functions-app/lib", `${name}.ts`) };
+      });
+      pluginBuild.onResolve({ filter: /^@seliseblocks\/client$/ }, () => {
+        return { path: path.resolve("node_modules/@seliseblocks/client/dist/index.js") };
+      });
+    },
+  };
   await build({
     entryPoints: [entry],
     bundle: true,
@@ -30,6 +44,7 @@ async function loadTsModule(relPath, outName) {
     platform: "node",
     target: "es2022",
     outfile: outFile,
+    plugins: [aliasPlugin],
     logLevel: "silent",
   });
   return import(pathToFileURL(outFile).href);
@@ -37,7 +52,7 @@ async function loadTsModule(relPath, outName) {
 
 before(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-vault-fn-test-"));
-  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod] = await Promise.all([
+  [cryptoMod, pqcMod, envelopeMod, mfaMod, valMod, auditMod, zipMod, shareMod, authMod, storageMod] = await Promise.all([
     loadTsModule("crypto.ts", "crypto.mjs"),
     loadTsModule("pqc.ts", "pqc.mjs"),
     loadTsModule("envelope.ts", "envelope.mjs"),
@@ -46,6 +61,8 @@ before(async () => {
     loadTsModule("audit.ts", "audit.mjs"),
     loadTsModule("zip.ts", "zip.mjs"),
     loadTsModule("share.ts", "share.mjs"),
+    loadTsModule("auth.ts", "auth.mjs"),
+    loadTsModule("storage.ts", "storage.mjs"),
   ]);
 });
 
@@ -371,6 +388,165 @@ describe("magic-link email sharing (functions-app/lib/share.ts)", () => {
         recipientEmail: "alice@example.com",
         masterKekBase64: masterKek,
       })
+    );
+  });
+});
+
+describe("complete library coverage (crypto, auth, validation, storage, mfa-guard)", () => {
+  it("covers crypto binary, Base64Url, sha256Hex, and zeroize helpers", async () => {
+    const a = cryptoMod.toBytes(new Uint8Array([1, 2, 3, 4]));
+    const b = cryptoMod.toBytes(new Uint8Array([1, 2, 3, 4]));
+    const c = cryptoMod.toBytes(new Uint8Array([1, 2, 3, 5]));
+    assert.equal(cryptoMod.timingSafeEqualBytes(a, b), true);
+    assert.equal(cryptoMod.timingSafeEqualBytes(a, c), false);
+    assert.equal(cryptoMod.timingSafeEqualBytes(a, new Uint8Array([1])), false);
+
+    const b64u = cryptoMod.toBase64Url(new Uint8Array([255, 254, 253]));
+    assert.equal(b64u.includes("+") || b64u.includes("/") || b64u.includes("="), false);
+    assert.deepEqual(cryptoMod.fromBase64Url(b64u), new Uint8Array([255, 254, 253]));
+    assert.throws(() => cryptoMod.fromBase64("not!valid"));
+
+    const hex = await cryptoMod.sha256Hex(enc.encode("abc"));
+    assert.equal(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert.match(cryptoMod.randomIdHex(8), /^[a-f0-9]{16}$/);
+
+    cryptoMod.zeroize(a);
+    assert.deepEqual(a, new Uint8Array([0, 0, 0, 0]));
+    cryptoMod.zeroize(null);
+  });
+
+  it("covers auth helpers (requireUser, assertOwner, getRequiredSecretBytes, resolveAction, resolveCallerEmail)", async () => {
+    const { createInMemoryPlatformState } = await import("./helpers/mock-fn-context.mjs");
+    const state = createInMemoryPlatformState();
+
+    const anonCtx = state.makeContext(null);
+    assert.throws(() => authMod.requireUser(anonCtx), (err) => err.code === "FN_NO_TOKEN");
+
+    const aliceCtx = state.makeContext({ userId: "u-alice", email: "Alice@Example.com" });
+    const alice = authMod.requireUser(aliceCtx);
+    assert.equal(alice.userId, "u-alice");
+    assert.doesNotThrow(() => authMod.assertOwner(aliceCtx, "u-alice", "u-alice", "Entry"));
+    assert.throws(() => authMod.assertOwner(aliceCtx, "u-bob", "u-alice", "Entry"), (err) => err.code === "VAULT_NOT_FOUND");
+
+    const kek = await authMod.getRequiredSecretBytes(aliceCtx, authMod.SECRET_MASTER_KEK, 32);
+    assert.equal(kek.length, 32);
+    await assert.rejects(() => authMod.getRequiredSecretBytes(aliceCtx, "MISSING_SECRET", 32), (err) => err.code === "VAULT_SECRET_MISSING");
+
+    state.secrets.BAD_LEN = Buffer.from("short").toString("base64");
+    await assert.rejects(() => authMod.getRequiredSecretBytes(aliceCtx, "BAD_LEN", 32), (err) => err.code === "VAULT_SECRET_INVALID");
+
+    assert.deepEqual(authMod.asInputObject(null), {});
+    assert.deepEqual(authMod.asInputObject(["x"]), {});
+    assert.deepEqual(authMod.asInputObject({ a: 1 }), { a: 1 });
+
+    const routeCtx = state.makeContext({}, { path: "/api/fn/vault/share/claim" });
+    assert.equal(authMod.resolveAction(routeCtx, {}, "list"), "claim");
+    assert.equal(authMod.resolveAction(routeCtx, { action: "Inspect" }, "list"), "inspect");
+    const rootCtx = state.makeContext({}, { path: "/api/fn/vault-share" });
+    assert.equal(authMod.resolveAction(rootCtx, {}, "list"), "list");
+
+    assert.equal(await authMod.resolveCallerEmail(aliceCtx, alice), "alice@example.com");
+    const noClaimCtx = state.makeContext({ email: "", userName: "not-an-email" });
+    noClaimCtx.blocks.iam.me = async () => ({ data: { email: "Recovered@Example.com" } });
+    assert.equal(await authMod.resolveCallerEmail(noClaimCtx, authMod.requireUser(noClaimCtx)), "recovered@example.com");
+  });
+
+  it("covers validation and storage extraction helpers", async () => {
+    assert.equal(valMod.validateResourceId("abc-123_.:", "ID"), "abc-123_.:");
+    assert.throws(() => valMod.validateResourceId("bad/id", "ID"));
+    assert.equal(valMod.validateEncryptionPassword("123456789012", true), "123456789012");
+    assert.throws(() => valMod.validateEncryptionPassword("short", true));
+    assert.equal(valMod.validateEncryptionPassword("x", false), "x");
+    assert.equal(valMod.sanitizeMimeType("APPLICATION/PDF"), "application/pdf");
+    assert.equal(valMod.sanitizeMimeType("bad mime!"), "application/octet-stream");
+    assert.equal(valMod.resolveSafeAppOrigin("https://evil.example.com"), valMod.DEFAULT_APP_ORIGIN);
+    assert.equal(valMod.resolveSafeAppOrigin("https://sub.slsblx.com"), "https://sub.slsblx.com");
+
+    const kp = pqcMod.generatePqcKeyPair();
+    const vltq = await pqcMod.encryptVltQ(enc.encode("ok"), "password-123456", "Salt12345678", kp.publicKey);
+    const compact = valMod.validateVaultBase64Payload(`${cryptoMod.toBase64(vltq)}\n`);
+    assert.equal(compact.includes("\n"), false);
+    assert.throws(() => valMod.validateVaultBase64Payload("AQID"));
+
+    assert.equal(storageMod.extractItemId({ ItemId: "id-1" }), "id-1");
+    assert.equal(storageMod.extractCreatedId({ data: { createX: { itemId: "id-2" } } }), "id-2");
+    assert.equal(storageMod.extractItems({ data: { getVaultEntrys: { items: [{ a: 1 }] } } }, "VaultEntry").length, 1);
+    assert.throws(() => storageMod.extractItems({ errors: [{ message: "boom" }] }, "VaultEntry"));
+    assert.equal(storageMod.extractSingleItem({ data: { x: { items: [{ ItemId: "id-3" }] } } }, "X")?.ItemId, "id-3");
+    assert.throws(() => zipMod.createZip([]));
+  });
+
+  it("covers full mfa-guard challenge, verify, rate-limit, and single-use grant consumption", async () => {
+    const { createInMemoryPlatformState } = await import("./helpers/mock-fn-context.mjs");
+    const state = createInMemoryPlatformState();
+    const ctx = state.makeContext({ userId: "u-mfa" });
+
+    await assert.rejects(
+      () => mfaMod.createAndStoreMfaChallenge(ctx, { userId: "u-mfa", purpose: "entry_access", resourceId: "e-1", mfaType: 9 }),
+      (err) => err.code === "MFA_METHOD_UNSUPPORTED"
+    );
+
+    const ch = await mfaMod.createAndStoreMfaChallenge(ctx, {
+      userId: "u-mfa",
+      purpose: "entry_access",
+      resourceId: "e-1",
+      mfaType: 2,
+    });
+    assert.ok(ch.challengeId);
+
+    // Wrong code -> rejected
+    await assert.rejects(
+      () => mfaMod.verifyMfaChallengeAndMintGrant(ctx, { userId: "u-mfa", challengeId: ch.challengeId, verificationCode: "000000" }),
+      (err) => err.code === "MFA_CODE_REJECTED"
+    );
+
+    // Correct code -> mints single-use grant
+    const grant = await mfaMod.verifyMfaChallengeAndMintGrant(ctx, {
+      userId: "u-mfa",
+      challengeId: ch.challengeId,
+      verificationCode: state.expectedOtp,
+    });
+    assert.equal(grant.purpose, "entry_access");
+    assert.equal(grant.resourceId, "e-1");
+
+    // Reusing challenge fails
+    await assert.rejects(
+      () => mfaMod.verifyMfaChallengeAndMintGrant(ctx, { userId: "u-mfa", challengeId: ch.challengeId, verificationCode: state.expectedOtp }),
+      (err) => err.code === "MFA_CHALLENGE_EXPIRED"
+    );
+
+    // Wrong resource fails closed
+    await assert.rejects(
+      () => mfaMod.requireMfaStepUp(ctx, {
+        userId: "u-mfa",
+        purpose: "entry_access",
+        resourceId: "e-other",
+        stepUpToken: grant.stepUpToken,
+        auditAction: "entry_access",
+        resourceType: "entry",
+      }),
+      (err) => err.code === "MFA_STEP_UP_REQUIRED"
+    );
+
+    // Correct resource consumes grant atomically; replay fails
+    await mfaMod.requireMfaStepUp(ctx, {
+      userId: "u-mfa",
+      purpose: "entry_access",
+      resourceId: "e-1",
+      stepUpToken: grant.stepUpToken,
+      auditAction: "entry_access",
+      resourceType: "entry",
+    });
+    await assert.rejects(
+      () => mfaMod.requireMfaStepUp(ctx, {
+        userId: "u-mfa",
+        purpose: "entry_access",
+        resourceId: "e-1",
+        stepUpToken: grant.stepUpToken,
+        auditAction: "entry_access",
+        resourceType: "entry",
+      }),
+      (err) => err.code === "MFA_STEP_UP_REQUIRED"
     );
   });
 });

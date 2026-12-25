@@ -3018,11 +3018,13 @@ function renderSharesList(items) {
     sharesList.appendChild(li);
   }
 }
-async function refreshShares() {
+async function refreshShares(preserveStatus = false) {
   try {
     const res = await api.listShares();
     renderSharesList(res.items);
-    setStatus(sharesStatus, `${res.items.length} sent magic link(s).`, "info");
+    if (!preserveStatus) {
+      setStatus(sharesStatus, `${res.items.length} sent magic link(s).`, "info");
+    }
   } catch (err) {
     setStatus(sharesStatus, err instanceof Error ? err.message : "Could not load sent shares.", "error");
   }
@@ -3032,7 +3034,7 @@ async function handleRevokeShare(s) {
   try {
     await api.revokeShare(s.shareId);
     setStatus(sharesStatus, `Revoked magic link for "${s.resourceLabel}".`, "warning");
-    await Promise.all([refreshShares(), refreshAudit()]);
+    await Promise.all([refreshShares(true), refreshAudit()]);
   } catch (err) {
     setStatus(sharesStatus, err instanceof Error ? err.message : "Could not revoke share.", "error");
   }
