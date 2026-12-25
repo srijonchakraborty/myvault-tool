@@ -154,6 +154,37 @@ export async function signMagicShareToken(
   return `${payloadPart}.${toBase64Url(sig)}`;
 }
 
+function parseValidMagicPayload(raw: unknown, now: number): MagicShareTokenPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const p = raw as Record<string, unknown>;
+  const validStrings =
+    typeof p.sid === "string" &&
+    p.sid.length >= 16 &&
+    typeof p.jti === "string" &&
+    p.jti.length >= 16 &&
+    typeof p.uid === "string" &&
+    Boolean(p.uid) &&
+    typeof p.rem === "string" &&
+    p.rem.includes("@");
+  const validTimes =
+    p.v === 1 &&
+    typeof p.iat === "number" &&
+    typeof p.exp === "number" &&
+    p.exp > now &&
+    p.iat <= now + 30_000;
+  if (!validStrings || !validTimes) return null;
+
+  return {
+    v: 1,
+    sid: p.sid as string,
+    jti: p.jti as string,
+    uid: p.uid as string,
+    rem: (p.rem as string).toLowerCase(),
+    iat: p.iat as number,
+    exp: p.exp as number,
+  };
+}
+
 export async function verifyMagicShareToken(
   token: string,
   grantSecretBytes: Uint8Array,
@@ -176,41 +207,12 @@ export async function verifyMagicShareToken(
   );
   if (!timingSafeEqualBytes(sigBytes, expectedSig)) return null;
 
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(decoder.decode(fromBase64Url(parts[0])));
+    const parsed = JSON.parse(decoder.decode(fromBase64Url(parts[0])));
+    return parseValidMagicPayload(parsed, now);
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-
-  const p = parsed as Record<string, unknown>;
-  if (
-    p.v !== 1 ||
-    typeof p.sid !== "string" ||
-    p.sid.length < 16 ||
-    typeof p.jti !== "string" ||
-    p.jti.length < 16 ||
-    typeof p.uid !== "string" ||
-    !p.uid ||
-    typeof p.rem !== "string" ||
-    !p.rem.includes("@") ||
-    typeof p.iat !== "number" ||
-    typeof p.exp !== "number"
-  ) {
-    return null;
-  }
-  if (p.exp <= now || p.iat > now + 30_000) return null;
-
-  return {
-    v: 1,
-    sid: p.sid,
-    jti: p.jti,
-    uid: p.uid,
-    rem: p.rem.toLowerCase(),
-    iat: p.iat,
-    exp: p.exp,
-  };
 }
 
 function parseMasterKekBytes(masterKekBase64: string): Bytes {
