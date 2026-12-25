@@ -98,10 +98,13 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
    - Added directory ACL revocation (`revokeTeamDirectoryMemberAccess`), org-membership verification in `handleAddMember` + `directory`, auto-revocation + team-owner visibility for team magic shares, paginated `listAllCollectionItems` queries, and `joinedAt`-scoped non-owner team audit history.
    - Added per-function `rateLimitPerMinute` + `ctx.cache.increment` throttling, expired record cleanup (`mr_vault_mfa_*`, `mr_vault_share_chunks`, `mr_vault_key_codes`), `functions-app/package-lock.json`, multi-KEK `v1`/`v2` lookup, pre-decode Base64 size validation, error-path zeroization, `no-store` HTML caching, frontend state/clipboard auto-clearing, fragment-only `#share` links, and legacy `server/`/`api/`/`web.config` hardening.
 
-### Phase 10 — Custom Share Template, Keypair ZIP Email Delivery & Key Verification Codes (Current Implementation)
+### Phase 10 — Custom Share Template, Keypair ZIP Email Delivery & Key Verification Codes (Complete)
 1. **Custom Link Share Template (`VaultCustomLinkShare`):** Custom HTML link-share template (`en-US`) supporting workspace scope, key fingerprint badge, and sanitized optional `SenderNote`, while keeping `VaultMagicShareLink` selectable as classic fallback.
 2. **Public & Private Keypair ZIP Email Delivery (`VaultKeyPairEmailShare`):** `vault-keys` action `send-email` seals `[vault-pqc.pub.json, vault-pqc.key.json]` ZIP bytes using `sealKeypairZipPayload` (`KEYSHARE` domain-separated chunk sealing), creates an email-bound single-use claim link (`/share#<token>`, `resourceType: "keypair"`), and delivers it via `VaultKeyPairEmailShare` without ever putting plaintext private keys in emails.
 3. **Keypair ZIP Verification Codes (`VaultKeyPairVerificationCode`):** Both downloading (`download_zip`) and emailing (`send_zip_email`) Public & Private Keypair ZIPs require a CSPRNG 6-digit single-use verification code emailed to the key owner (`POST /vault/keys/code/request`) with `"Public & Private Key ZIP"` subject & purpose, stored hashed in `mr_vault_key_codes` (10 min TTL, max 5 attempts), paired with server-side MFA step-up when enabled.
+
+### Phase 11 — Self Sign-Up, Personal Organizations/Teams & Super-User Control (Planned)
+- Full plan documented in [PHASE_11_PLAN.md](./PHASE_11_PLAN.md): public self sign-up/activation (`vault-member` default), self-service Personal Organization + Team creation for any user, and `vault-super-admin` user deactivation/reactivation/deletion with immediate backend `mr_vault_user_blocks` enforcement.
 
 ## Risk Register
 
