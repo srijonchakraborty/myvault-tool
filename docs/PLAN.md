@@ -103,8 +103,13 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 2. **Public & Private Keypair ZIP Email Delivery (`VaultKeyPairEmailShare`):** `vault-keys` action `send-email` seals `[vault-pqc.pub.json, vault-pqc.key.json]` ZIP bytes using `sealKeypairZipPayload` (`KEYSHARE` domain-separated chunk sealing), creates an email-bound single-use claim link (`/share#<token>`, `resourceType: "keypair"`), and delivers it via `VaultKeyPairEmailShare` without ever putting plaintext private keys in emails.
 3. **Keypair ZIP Verification Codes (`VaultKeyPairVerificationCode`):** Both downloading (`download_zip`) and emailing (`send_zip_email`) Public & Private Keypair ZIPs require a CSPRNG 6-digit single-use verification code emailed to the key owner (`POST /vault/keys/code/request`) with `"Public & Private Key ZIP"` subject & purpose, stored hashed in `mr_vault_key_codes` (10 min TTL, max 5 attempts), paired with server-side MFA step-up when enabled.
 
-### Phase 11 — Self Sign-Up, Personal Organizations/Teams & Super-User Control (Planned)
-- Full plan documented in [PHASE_11_PLAN.md](./PHASE_11_PLAN.md): public self sign-up/activation (`vault-member` default), self-service Personal Organization + Team creation for any user, and `vault-super-admin` user deactivation/reactivation/deletion with immediate backend `mr_vault_user_blocks` enforcement.
+### Phase 11 — Self Sign-Up, CAPTCHA, Personal Organizations/Teams & Super-User Control (Planned To-Do)
+- Full plan & tracked To-Do checklist documented in [PHASE_11_PLAN.md](./PHASE_11_PLAN.md):
+  - `[ ]` Enable login/signup CAPTCHA (`blocks captcha save`: `bcaptcha` / `recaptcha` / `hcaptcha`) (`M-01`).
+  - `[ ]` Enable public self sign-up & email activation (`blocks iam signup-settings save`, `default-roles: vault-member`).
+  - `[ ]` Enable self-service Personal Organization & Team Vault creation for any signed-in user (`allowOrgCreationFromSignup`, `allowOrgCreationFromCloud`, `switchOrganization`).
+  - `[ ]` Provision `vault-super-admin` user governance (`vault-super` + `mr_vault_user_blocks` immediate kill-switch for deactivate / reactivate / delete access).
+  - `[ ]` Enable Layer-1/Layer-2 MFA rollout (`blocks mfa config save`, OIDC `--require-mfa`, `MFA_STEP_UP_ENABLED=true`) once accounts enroll.
 
 ## Risk Register
 

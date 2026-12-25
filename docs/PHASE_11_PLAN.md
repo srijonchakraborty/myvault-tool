@@ -8,7 +8,7 @@
 
 ## 1. Objectives
 
-1. **Public Self Sign-Up & Activation:** Allow anyone visiting `https://dxtabn-exboa.slsblx.com` to register their own account (`email + password` or SSO) with least-privilege default role assignment (`vault-member`), activate via email verification, and recover/reset forgotten passwords.
+1. **Public Self Sign-Up, Activation & CAPTCHA (`M-01`):** Protect hosted login and public signup with CAPTCHA (`blocks captcha save`: `bcaptcha`, `recaptcha`, or `hcaptcha`), allow visitors on `https://dxtabn-exboa.slsblx.com` to register (`email + password` or SSO) with least-privilege default role (`vault-member`), activate via email verification, and recover/reset passwords.
 2. **Self-Service Personal Organization & Team Creation:** Allow every signed-in user (not only `vault-org-admin`) to create their own **Personal Organization** (switching into it seamlessly via `blocksClient.auth.switchOrganization`) and create **Team Vaults** scoped to that organization.
 3. **Super-User Governance (Disable / Reactivate / Delete Access):** Provide a privileged **`vault-super-admin`** control plane backed by Blocks IAM (`users.deactivate`, `users.activate`, `users.revokeAccess`) **plus** an instant backend revocation registry (`mr_vault_user_blocks`) so deactivated or deleted users are blocked immediately across **every** backend endpoint—even before a live 15-minute JWT access token expires.
 
@@ -21,6 +21,7 @@ Captured from live SELISE Blocks project `D3624fe80c197453893d2dbc478e8e76d`:
 | Control | Current Setting | Target Setting (Phase 11) |
 |---|---|---|
 | `blocks iam signup-settings get` | `isSignUpEnable: false`, `isEmailPasswordSignUpEnabled: false`, `isSSoSignUpEnabled: false`, `defaultRolesForNewUser: []` | `isEmailPasswordSignUpEnabled: true`, `isSSoSignUpEnabled: true`, `defaultRolesForNewUser: ["vault-member"]` |
+| `blocks captcha list` | `activeForLogin: null`, `totalCount: 0` | Enabled login/signup CAPTCHA via `blocks captcha save` (`bcaptcha`, `recaptcha`, or `hcaptcha`) |
 | `blocks iam organizations config get` | `isMultiOrgEnabled: true`, `isOrgNameUniquenessEnabled: true`, `allowOrgCreationFromPortal: true`, `allowOrgCreationFromSignup: false`, `allowOrgCreationFromCloud: false` | `allowOrgCreationFromSignup: true`, `allowOrgCreationFromCloud: true` (keeping `isMultiOrgEnabled: true` & `isOrgNameUniquenessEnabled: true`) |
 | Custom IAM Roles | `vault-org-admin`, `vault-member` (without `blocks-iam::iam::users`), `vault-viewer` | Add **`vault-super-admin`** holding user lifecycle (`deactivate-users`, `activate-users`, `revoke-user-access`, `users`, `update-user-profiles`, `organizations`, `mutate-organizations`) |
 | Mail Templates | `AccountActivation`, `VerifyEmail`, `RecoverAccount`, `VaultMagicShareLink`, `VaultCustomLinkShare`, `VaultKeyPairVerificationCode`, `VaultKeyPairEmailShare` | Reuse IAM's built-in `AccountActivation`, `VerifyEmail`, `RecoverAccount` templates cleanly |
@@ -46,9 +47,17 @@ flowchart TB
   SuperAdmin --> RevokeDb --> Guard
 ```
 
-### Workstream A — Self Sign-Up, Account Activation & Recovery
+### Workstream A — Self Sign-Up, Account Activation, Recovery & Login CAPTCHA
 
-1. **IAM Signup Policy (`blocks-iam-organizations`, CLI with `--dry-run` -> `--yes`):**
+1. **CAPTCHA Protection (`blocks-captcha`, CLI `--dry-run` -> `--yes`):**
+   - Before opening public sign-up, configure and enable a login CAPTCHA (`bcaptcha`, `recaptcha`, or `hcaptcha`):
+     ```powershell
+     # Built-in bcaptcha (or --provider recaptcha|hcaptcha with --captcha-key/--captcha-secret):
+     blocks captcha save --provider bcaptcha --generator HardCaptchaGenerator --enable --dry-run --json
+     blocks captcha save --provider bcaptcha --generator HardCaptchaGenerator --enable --yes --json
+     blocks captcha list --json   # confirm activeForLogin points to the enabled config
+     ```
+2. **IAM Signup Policy (`blocks-iam-organizations`, CLI with `--dry-run` -> `--yes`):**
    - Configure default role strictly as `vault-member` (`never` `clouduser`, `vault-org-admin`, or `vault-super-admin`):
      ```powershell
      blocks iam signup-settings save `
@@ -57,8 +66,8 @@ flowchart TB
        --default-roles vault-member `
        --dry-run --json
      ```
-   - Strongly recommended prerequisite before opening public signup: enforce `blocks captcha save` (`recaptcha`/`hcaptcha`/`bcaptcha`) and verify password policy (`minLength: 12`, complexity enabled—already applied).
-2. **Frontend Auth UI (`public/index.html`, `src/lib/blocks/auth.ts`, `src/app.ts`):**
+   - Verify password policy (`minLength: 12`, complexity enabled—already applied).
+3. **Frontend Auth UI (`public/index.html`, `src/lib/blocks/auth.ts`, `src/app.ts`):**
    - Add **Create Account** form/modal on `#login-view`:
      - Inputs: email, password (>=12 chars with client-side confirm match only; never send `confirmPassword`), first name, last name, optional personal workspace name.
      - Calls `blocksClient.auth.signup(...)` and displays confirmation instructions to activate via the verification email.
@@ -155,3 +164,15 @@ flowchart TB
    - Visitor self-signs up -> activates -> creates Personal Organization -> switches workspace -> creates Team Vault.
    - Super-admin opens `#panel-super`, deactivates user, confirms deactivated user's API calls reject immediately, then reactivates (or deletes).
 3. **Pre-Ship Gate:** Run `npm run build`, `npm run typecheck:functions`, `blocks data validate --json`, `npm test`, and `npm run test:e2e`.
+
+---
+
+## 6. Phase 11 Implementation To-Do List
+
+- [ ] **Enable Login & Signup CAPTCHA (`M-01`):** Configure `blocks captcha save --provider <bcaptcha|recaptcha|hcaptcha> --enable --dry-run -> --yes` and verify `activeForLogin` via `blocks captcha list --json`.
+- [ ] **Enable Public Self Sign-Up & Account Activation:** Configure `blocks iam signup-settings save --email-password-signup --sso-signup --default-roles vault-member` (`--dry-run -> --yes`), verify `auth.loginOptions()`, and add `Create Account` (`auth.signup`), `/oidc/activate` (`auth.validateActivation`, `auth.activate`, `auth.resendActivation`), and `/resetpassword` (`auth.recover`, `auth.resetPassword`) UI flows.
+- [ ] **Self-Service Personal Organization & Team Creation:** Enable `allowOrgCreationFromSignup` and `allowOrgCreationFromCloud` via `blocks iam organizations config save --dry-run -> --yes`; implement `Create Personal Organization` + `auth.switchOrganization` for any signed-in user and allow `vault-member` users to create Team Vaults and invite collaborators cleanly.
+- [ ] **Super-User Control (`vault-super-admin`):** Create custom IAM role `vault-super-admin`, build & deploy `vault-super` (`deactivate`, `activate`, `delete`) + `mr_vault_user_blocks` instant JWT kill-switch in `requireActiveUser`, revoke Team ACLs & shares on offboarding, and add the gated `#panel-super` console.
+- [ ] **Tests, Docs & Deployment:** Add unit/handler/E2E tests (`functions.test.mjs`, `handlers.test.mjs`, `frontend.test.mjs`, `mr-vault.spec.ts`), update user guide/architecture/process flow docs, run all local verification gates, push `mr-vault` & `dev`, and deploy Functions + Release.
+- [ ] **MFA Lockout-Safe Rollout (Separate Confirmation):** Once users confirm login & TOTP/Email MFA enrollment, enable `blocks mfa config save`, OIDC `--require-mfa`, and `MFA_STEP_UP_ENABLED=true`.
+
