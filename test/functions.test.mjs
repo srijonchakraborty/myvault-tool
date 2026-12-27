@@ -453,6 +453,11 @@ describe("complete library coverage (crypto, auth, validation, storage, mfa-guar
     const noClaimCtx = state.makeContext({ email: "", userName: "not-an-email" });
     noClaimCtx.blocks.iam.me = async () => ({ data: { email: "Recovered@Example.com" } });
     assert.equal(await authMod.resolveCallerEmail(noClaimCtx, authMod.requireUser(noClaimCtx)), "recovered@example.com");
+
+    const m2mCtx = state.makeContext({ userId: "", clientId: "m2m-client-1", email: "", userName: "" });
+    assert.throws(() => authMod.requireUser(m2mCtx), (err) => err.code === "FN_NO_TOKEN");
+    const m2mCaller = authMod.requireUser(m2mCtx, { allowServiceClient: true });
+    assert.equal(m2mCaller.userId, "client:m2m-client-1");
   });
 
   it("covers validation and storage extraction helpers", async () => {

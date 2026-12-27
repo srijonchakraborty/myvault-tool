@@ -46,6 +46,17 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
     assert.equal(status.stepUpEnabled, true);
     assert.ok(status.purposes.includes("share_create"));
     assert.ok(status.purposes.includes("share_claim"));
+
+    // M2M client_credentials caller can use salt + mfa status, but NOT user MFA challenge/verify.
+    const m2m = { userId: "", clientId: "m2m-dotnet-1", email: "", userName: "", roles: ["vault-member"] };
+    const m2mSalt = await handlers["vault-salt"]({}, state.makeContext(m2m));
+    assert.equal(m2mSalt.length, 12);
+    const m2mStatus = await handlers["vault-mfa"]({ action: "status" }, state.makeContext(m2m));
+    assert.equal(m2mStatus.userId, "client:m2m-dotnet-1");
+    await assert.rejects(
+      () => handlers["vault-mfa"]({ action: "challenge", purpose: "entry_access", resourceId: "e-1" }, state.makeContext(m2m)),
+      (e) => e.code === "FN_NO_TOKEN"
+    );
   });
 
   it("runs vault-keys generate, import, list, revoke, and MFA-gated export", async () => {

@@ -11,3 +11,7 @@ Thumbs.db
 functions-app/.blocks-types/
 test-results/
 playwright-report/
+dotnet-backend/**/bin/
+dotnet-backend/**/obj/
+dotnet-backend/**/*.user
+dotnet-backend/**/appsettings.Development.json

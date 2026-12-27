@@ -10,6 +10,7 @@ server
 api
 test
 dist
+dotnet-backend
 .env
 .env*
 *.log

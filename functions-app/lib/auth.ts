@@ -18,9 +18,16 @@ export interface AuthenticatedUser {
   impersonated: boolean;
 }
 
-export function requireUser(ctx: FnContext): AuthenticatedUser {
+export function requireUser(
+  ctx: FnContext,
+  options?: { allowServiceClient?: boolean }
+): AuthenticatedUser {
   const user = ctx.user;
-  if (!user || !user.isAuthenticated || !user.userId) {
+  const serviceClientId =
+    options?.allowServiceClient && user?.isAuthenticated && !user.userId && user.clientId
+      ? user.clientId.trim()
+      : "";
+  if (!user || !user.isAuthenticated || (!user.userId && !serviceClientId)) {
     ctx.throwError(
       401,
       "FN_NO_TOKEN",
@@ -28,11 +35,16 @@ export function requireUser(ctx: FnContext): AuthenticatedUser {
       "Authenticate through hosted SSO/OIDC before calling this endpoint."
     );
   }
+  const effectiveUserId = user.userId || `client:${serviceClientId}`;
   return {
-    userId: user.userId,
+    userId: effectiveUserId,
     email: user.email || "",
     userName: user.userName || "",
-    displayName: user.displayName || user.email || user.userName || "Vault user",
+    displayName:
+      user.displayName ||
+      user.email ||
+      user.userName ||
+      (serviceClientId ? `Service client (${serviceClientId})` : "Vault user"),
     tenantId: user.tenantId || ctx.tenantId,
     organizationId: user.organizationId || "default",
     roles: user.roles || [],
@@ -40,8 +52,11 @@ export function requireUser(ctx: FnContext): AuthenticatedUser {
   };
 }
 
-export async function requireActiveUser(ctx: FnContext): Promise<AuthenticatedUser> {
-  const user = requireUser(ctx);
+export async function requireActiveUser(
+  ctx: FnContext,
+  options?: { allowServiceClient?: boolean }
+): Promise<AuthenticatedUser> {
+  const user = requireUser(ctx, options);
   const blockDoc = await ctx.db
     .collection(USER_BLOCKS_COLLECTION)
     .findOne({ userId: ctx.db.safe(user.userId) });

@@ -10,9 +10,9 @@ import {
 import { validateResourceId } from "@lib/validation";
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "status");
+  const user = await requireActiveUser(ctx, { allowServiceClient: action === "status" });
 
   if (action === "status") {
     let policy: Record<string, unknown> | null = null;
