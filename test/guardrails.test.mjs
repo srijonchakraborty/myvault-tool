@@ -222,4 +222,93 @@ describe("Mr. Vault security & platform guardrails (mr-vault)", () => {
       assert.equal(workflow.includes(cmd), true, `Agent workflow must require "${cmd}"`);
     }
   });
+
+  it("G-13 [Active-User Kill-Switch & Zero Console Logging in Functions]: enforces requireActiveUser and blocks console.* leaks", () => {
+    const fnFiles = walkFiles("functions-app/functions").filter((f) => f.endsWith(".ts"));
+    assert.ok(fnFiles.length >= 11, "Expected all vault-* backend handlers");
+    for (const file of fnFiles) {
+      const text = fs.readFileSync(file, "utf8");
+      assert.equal(
+        /\brequireActiveUser\s*\(/.test(text),
+        true,
+        `Handler ${file} must call requireActiveUser() so mr_vault_user_blocks revocations apply immediately`
+      );
+    }
+
+    const codeFiles = [
+      ...fnFiles,
+      ...walkFiles("functions-app/lib").filter((f) => f.endsWith(".ts")),
+    ];
+    for (const file of codeFiles) {
+      const text = fs.readFileSync(file, "utf8");
+      assert.equal(
+        /\bconsole\.(?:log|warn|error|info|debug)\s*\(/.test(text),
+        false,
+        `Avoid console.* in ${file} to prevent secret/token leakage into Function logs`
+      );
+    }
+  });
+
+  it("G-14 [DOM XSS Hygiene, Strict CSP & Dynamic CAPTCHA]: blocks innerHTML sinks, unsafe CSP directives, and hardcoded site keys", () => {
+    for (const file of walkFiles("src").filter((f) => f.endsWith(".ts"))) {
+      const text = fs.readFileSync(file, "utf8");
+      assert.equal(
+        /\b(?:innerHTML|outerHTML)\b|document\.write\s*\(/.test(text),
+        false,
+        `Unsafe DOM sink found in ${file}; use textContent or DOM element builders`
+      );
+      assert.equal(
+        /\bsitekey\s*:\s*["'`]/.test(text),
+        false,
+        `Hardcoded CAPTCHA sitekey found in ${file}; load dynamically from uiConfig()`
+      );
+    }
+
+    const nginx = fs.readFileSync("nginx.conf", "utf8");
+    const cspMatch = nginx.match(/add_header\s+Content-Security-Policy\s+"([^"]+)"/);
+    assert.ok(cspMatch, "nginx.conf must define Content-Security-Policy");
+    const csp = cspMatch[1];
+    assert.equal(csp.includes("default-src 'none'"), true, "CSP must keep default-src 'none'");
+    assert.equal(csp.includes("base-uri 'none'"), true, "CSP must keep base-uri 'none'");
+    assert.equal(csp.includes("frame-ancestors 'none'"), true, "CSP must keep frame-ancestors 'none'");
+    assert.equal(csp.includes("'unsafe-inline'"), false, "CSP must not allow 'unsafe-inline'");
+    assert.equal(csp.includes("'unsafe-eval'"), false, "CSP must not allow 'unsafe-eval'");
+    for (const directive of ["script-src", "frame-src", "style-src", "connect-src", "img-src"]) {
+      const part = csp.split(";").map((s) => s.trim()).find((s) => s.startsWith(`${directive} `));
+      assert.ok(part, `CSP missing ${directive} directive`);
+      assert.equal(part.includes("https://hcaptcha.com"), true, `CSP ${directive} must allow https://hcaptcha.com`);
+      assert.equal(part.includes("https://*.hcaptcha.com"), true, `CSP ${directive} must allow https://*.hcaptcha.com`);
+    }
+
+    const authTs = fs.readFileSync("src/lib/blocks/auth.ts", "utf8");
+    assert.equal(authTs.includes("captchaCode"), true, "auth.ts must forward captchaCode on signup");
+    assert.equal(authTs.includes("fetchCaptchaConfig"), true, "auth.ts must load CAPTCHA config dynamically via uiConfig()");
+    const appTs = fs.readFileSync("src/app.ts", "utf8");
+    assert.equal(appTs.includes("error_description"), true, "app.ts must inspect non-2xx auth.json() error_description");
+    assert.equal(appTs.includes("isSuccess === false"), true, "app.ts must inspect non-2xx auth.json() isSuccess === false");
+  });
+
+  it("G-15 [Testing Workflow & Coding Best-Practices Skill Integrity]: keeps testing workflow, docs, and coding skill intact", () => {
+    const skillPath = ".agents/skills/mr-vault-coding-best-practices/SKILL.md";
+    assert.equal(fs.existsSync(".agents/workflows/testing.md"), true, ".agents/workflows/testing.md is required");
+    assert.equal(fs.existsSync("docs/TESTING.md"), true, "docs/TESTING.md is required");
+    assert.equal(fs.existsSync(skillPath), true, `${skillPath} is required`);
+
+    const skill = fs.readFileSync(skillPath, "utf8");
+    assert.match(skill, /^---\r?\n[\s\S]*?\bname:\s*mr-vault-coding-best-practices\b[\s\S]*?\bdescription:/, "Coding skill must have valid frontmatter");
+
+    const testingWf = fs.readFileSync(".agents/workflows/testing.md", "utf8");
+    for (const cmd of ["npm run build", "npm run typecheck:functions", "blocks data validate", "npm test", "npm run test:e2e"]) {
+      assert.equal(testingWf.includes(cmd), true, `Testing workflow must include "${cmd}"`);
+    }
+
+    const agents = fs.readFileSync("AGENTS.md", "utf8");
+    assert.equal(agents.includes("docs/TESTING.md"), true, "AGENTS.md must link docs/TESTING.md");
+    assert.equal(agents.includes(".agents/workflows/testing.md"), true, "AGENTS.md must link .agents/workflows/testing.md");
+    assert.equal(
+      agents.includes(".agents/skills/mr-vault-coding-best-practices/SKILL.md"),
+      true,
+      "AGENTS.md must link mr-vault-coding-best-practices/SKILL.md"
+    );
+  });
 });

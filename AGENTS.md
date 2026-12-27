@@ -201,12 +201,13 @@ These rules apply specifically to branch `mr-vault` of **Mr. Vault** on SELISE B
 6. **Private Blocks Data Storage.** All encrypted `.vault` files are stored in Blocks Data Storage (`Azure` provider, configuration `Default`) with `accessModifier: "Private"`, `objectAccessLevel: "Creator"`, and `inheritsParentAccess: false`. Download URLs are kept short-lived and file downloads are proxied through `vault-files` after MFA verification.
 7. **Blocks Functions authoring rules.** Every handler under `functions-app/functions/*.ts` must use `export default async function (input, ctx) { ... }` (never `const fn = ...; export default fn;`, which triggers `FN_FIREWALL_REFUSED`). Never import blocked Node modules (`http`, `https`, `net`, `child_process`, etc.). Never keep request data, tokens, keys, or passphrases at module scope. Wrap user input entering `ctx.db` queries in `ctx.db.safe(...)`.
 8. **Zero secret leakage.** Never log, persist, or commit encryption passwords, 12-character salts, plaintext contents, raw private keys, wrapped DEKs, `VAULT_KEY_ENCRYPTION_MASTER_KEY`, `VAULT_MFA_GRANT_SECRET`, bearer tokens, or cookies.
-9. **Project-local skill.** Read [.agents/skills/mr-vault-security/SKILL.md](./.agents/skills/mr-vault-security/SKILL.md) before modifying crypto, keystore, storage, MFA, or Blocks Function code.
+9. **Project-local skills.** Read [.agents/skills/mr-vault-security/SKILL.md](./.agents/skills/mr-vault-security/SKILL.md) before modifying crypto, keystore, storage, MFA, or Blocks Function code, and [.agents/skills/mr-vault-coding-best-practices/SKILL.md](./.agents/skills/mr-vault-coding-best-practices/SKILL.md) when writing, refactoring, reviewing, or debugging code under `src/`, `public/`, `functions-app/`, `nginx.conf`, or `test/`.
 10. **Documentation & workflow map.**
     - Implementation plan: [docs/PLAN.md](./docs/PLAN.md)
     - System architecture: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
     - Enforceable guardrails: [docs/GUARDRAILS.md](./docs/GUARDRAILS.md)
     - Deployment & branch alignment: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)
     - Change-verification workflow & failure analysis: [docs/WORKFLOW.md](./docs/WORKFLOW.md) and [.agents/workflows/change-verification.md](./.agents/workflows/change-verification.md)
+    - Testing workflow & suite guide: [docs/TESTING.md](./docs/TESTING.md) and [.agents/workflows/testing.md](./.agents/workflows/testing.md)
 11. **Checks before shipping.** Follow [.agents/workflows/change-verification.md](./.agents/workflows/change-verification.md): always run `npm run build`, `npm run typecheck:functions`, `blocks data validate --json`, `npm test`, and `npm run test:e2e` (Playwright). Always `--dry-run` before `--yes` on every mutating `blocks` CLI command.
 
