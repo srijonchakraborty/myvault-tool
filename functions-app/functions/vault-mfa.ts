@@ -1,4 +1,4 @@
-import { asInputObject, requireUser, resolveAction } from "@lib/auth";
+import { asInputObject, requireActiveUser, resolveAction } from "@lib/auth";
 import {
   MFA_PURPOSES,
   MFA_STEP_UP_TTL_MS,
@@ -10,7 +10,7 @@ import {
 import { validateResourceId } from "@lib/validation";
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "status");
 

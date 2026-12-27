@@ -352,6 +352,85 @@ export async function revokeOrgUserMembership(params: {
   })) as Record<string, unknown>;
 }
 
+export function isSuperAdmin(session: SessionUser | null): boolean {
+  return Boolean(session?.roles.includes("vault-super-admin"));
+}
+
+export function parseAuthUrlAction(): { mode: "activate" | "reset-password" | null; code: string } {
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get("code") || params.get("token") || "").trim();
+  if (path.endsWith("/oidc/activate") || path.endsWith("/activate")) {
+    return { mode: "activate", code };
+  }
+  if (path.endsWith("/resetpassword") || path.endsWith("/reset-password")) {
+    return { mode: "reset-password", code };
+  }
+  return { mode: null, code };
+}
+
+export async function fetchLoginOptions(): Promise<Array<Record<string, unknown>>> {
+  try {
+    const res = await blocksClient.auth.loginOptions();
+    return Array.isArray(res) ? (res as Array<Record<string, unknown>>) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function signUpAccount(params: {
+  email: string;
+  password: string;
+  firstName: string;
+  lastName: string;
+  phoneNumber?: string;
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.signup({
+    email: params.email,
+    userName: params.email,
+    firstName: params.firstName,
+    lastName: params.lastName,
+    password: params.password,
+    phoneNumber: params.phoneNumber || undefined,
+  })) as Record<string, unknown>;
+}
+
+export async function validateActivationCode(code: string): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.validateActivation({ code })) as Record<string, unknown>;
+}
+
+export async function activateAccount(params: {
+  code: string;
+  password: string;
+  firstName?: string;
+  lastName?: string;
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.activate({
+    code: params.code,
+    password: params.password,
+    firstName: params.firstName || undefined,
+    lastName: params.lastName || undefined,
+  })) as Record<string, unknown>;
+}
+
+export async function resendActivationEmail(email: string): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.resendActivation({ email })) as Record<string, unknown>;
+}
+
+export async function recoverAccount(email: string): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.recover({ email })) as Record<string, unknown>;
+}
+
+export async function resetAccountPassword(params: {
+  code: string;
+  password: string;
+}): Promise<Record<string, unknown>> {
+  return (await blocksClient.auth.resetPassword({
+    code: params.code,
+    password: params.password,
+  })) as Record<string, unknown>;
+}
+
 export async function signOut(): Promise<void> {
   try {
     const refreshToken = getInMemoryRefreshToken();

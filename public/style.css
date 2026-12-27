@@ -1038,5 +1038,17 @@ dialog.modal::backdrop {
   font-size: 0.85rem;
 }
 
+.auth-sep {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  margin: 0.9rem 0;
+}
+
+#login-view .save-box {
+  margin-top: 1rem;
+  text-align: left;
+}
+
+
 
 

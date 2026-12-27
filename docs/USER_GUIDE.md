@@ -7,15 +7,15 @@ For complete visual end-to-end process diagrams, see [PROCESS_FLOWS.md](./PROCES
 
 ---
 
-## 1. Getting Started & Sign-In
+## 1. Getting Started, Self Sign-Up & Account Recovery
 
 1. Open `https://dxtabn-exboa.slsblx.com` over **HTTPS** (required for SELISE Blocks hosted SSO cookies).
-2. Click **Sign in with SELISE Blocks SSO** to authenticate via OIDC PKCE (`/login/callback`).
-3. If your administrator has enabled **Layer 1 MFA**, complete the login OTP or Authenticator App check.
+2. **New users:** Click **Create Account** on the login card, enter your name, email, and strong password (`>= 12` characters), then open your activation email (`/oidc/activate?code=...`) or click **Activate Account** to verify your account. Self sign-up starts with least-privilege `vault-member` permissions.
+3. **Existing users:** Click **Sign in with SELISE Blocks SSO** to authenticate via CAPTCHA-protected OIDC PKCE (`/login/callback`), or use **Reset Password** (`/resetpassword`) to recover a forgotten password.
 4. Once inside, inspect the header bar:
-   - **Workspace switcher dropdown** (`Default Organization` or another assigned organization)
+   - **Workspace switcher dropdown** (`Default Organization` or your Personal / Team organizations)
    - **Signed-in identity & active org badge**
-   - **Tabs:** `Encrypt / Decrypt`, `Keys`, `Saved & Files`, `Orgs & Teams`, `MFA & Security`, `Audit`, `User Guide`
+   - **Tabs:** `Encrypt / Decrypt`, `Keys`, `Saved & Files`, `Orgs & Teams`, `MFA & Security`, `Audit`, `User Guide` (plus `Super Admin` when holding `vault-super-admin`)
 
 ---
 
@@ -41,15 +41,14 @@ Mr. Vault runs in **Multi-Organization mode** (`isMultiOrgEnabled: true`). Each 
 1. Use the **Workspace organization** dropdown in the top header (or click **Switch Workspace** inside **Orgs & Teams**).
 2. Mr. Vault exchanges your active session context (`blocksClient.auth.switchOrganization`) and refreshes all tabs for the chosen organization.
 
-### Creating organizations & assigning RBAC roles (Admins)
-You can manage organizations from **both** the **SELISE Blocks OS Portal** and the in-app **Orgs & Teams** tab (when your account holds `vault-org-admin` / `clouduser` permissions):
-- **From SELISE Blocks OS Portal / CLI:** Recommended for initial tenant organization creation when `allowOrgCreationFromPortal: true` is active (`blocks iam organizations create ...`, `blocks iam users create ...`, `blocks iam users access grant ...`).
-- **From the Mr. Vault App Portal (`Orgs & Teams`):**
-  1. Fill **Create organization workspace** (requires explicit confirmation and org-creation permission).
-  2. In **Organization members & RBAC roles**, invite a user by email or select an existing user and assign their project role:
-     - `vault-org-admin`: Full organization admin + user/role management + Team Vaults + Magic-Link Mail.
-     - `vault-member`: Standard member — Team Vaults, PQC keys, encryption, storage, Magic-Link Mail, self-service password changes.
-     - `vault-viewer`: Read-only / Share-claim member — can decrypt shared team resources with MFA + out-of-band credentials, cannot upload or send share emails.
+### Creating Personal Organizations & assigning RBAC roles
+Any signed-in user (`vault-member`, `vault-org-admin`, or `vault-super-admin`) can create a **Personal or Workspace Organization** right inside **Orgs & Teams**, or administrators can use the **SELISE Blocks OS Portal**:
+- **Any Signed-In User (`vault-member`+):** Open **Orgs & Teams → Create Personal or Workspace Organization**, enter an organization name, confirm creation, and accept the prompt to switch into the new workspace (`auth.switchOrganization`).
+- **Organization Admins (`vault-org-admin`)** can also invite new teammates into an organization and assign project roles:
+  - `vault-super-admin`: Super-User Governance tab — globally list, deactivate, reactivate, and delete/offboard user accounts (Default Org + MFA required).
+  - `vault-org-admin`: Full organization admin + user/role management + Team Vaults + Magic-Link Mail.
+  - `vault-member`: Self sign-up default — Personal Organizations, Team Vaults, PQC keys, encryption, storage, Magic-Link Mail, self-service password changes.
+  - `vault-viewer`: Read-only / Share-claim member — can decrypt shared team resources with MFA + out-of-band credentials, cannot upload or send share emails.
 
 ---
 
@@ -126,3 +125,15 @@ Mr. Vault uses hybrid **X-Wing (`ml_kem768_x25519`)** keypairs. Private keys are
   - `VAULT_TEAM_ROLE_DENIED`: Your team role (`viewer`) cannot create, upload, share, or delete; ask a team `owner` to upgrade you to `editor` or `owner`.
   - `VAULT_SHARE_RECIPIENT_MISMATCH`: Sign in with the exact email address the magic link was issued to.
   - `Waking Vault backend…`: Normal free-plan wake-up after 30 minutes of idle; read-only calls retry automatically.
+  - `VAULT_ACCOUNT_DISABLED`: Your account was suspended or removed by a Super Admin. Contact a `vault-super-admin` operator.
+
+---
+
+## 9. Super-Admin Governance (`Super Admin` Tab)
+
+1. Accounts assigned **`vault-super-admin`** see the **Super Admin** tab.
+2. Switch the header workspace to **Default Organization** before executing global account lifecycle actions.
+3. Search any user and select:
+   - **Deactivate (MFA):** Calls IAM `deactivate`, inserts `{ status: "inactive" }` in `mr_vault_user_blocks` (blocking every backend `vault-*` call immediately even before existing JWTs expire), and revokes active Magic Shares.
+   - **Activate (Reason + MFA):** Clears the suspension with an explicit audit reason (`iam.users.activate`).
+   - **Delete / Offboard (MFA):** Globally deactivates the user, revokes org memberships, strips Team Vault memberships & private storage directory ACLs, revokes active shares, and purges personal key envelopes (`status: "deleted"` is permanent).

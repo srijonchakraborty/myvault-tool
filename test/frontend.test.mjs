@@ -255,4 +255,66 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
       client.clearInMemoryTokens();
     }
   });
+
+  it("handles self-signup, activation, password recovery, URL parsing, and super-admin SDK calls", async () => {
+    const { auth, api: apiMod, client } = blocksBundle;
+    const api = apiMod.createVaultFunctionsApi();
+    assert.equal(auth.isSuperAdmin({ userId: "u-1", displayName: "S", email: "s@x.com", organizationId: "default", roles: ["vault-super-admin"] }), true);
+    assert.equal(auth.isSuperAdmin({ userId: "u-2", displayName: "M", email: "m@x.com", organizationId: "default", roles: ["vault-member"] }), false);
+
+    globalThis.window.location.pathname = "/oidc/activate";
+    globalThis.window.location.search = "?code=act-code-99";
+    assert.deepEqual(auth.parseAuthUrlAction(), { mode: "activate", code: "act-code-99" });
+
+    globalThis.window.location.pathname = "/resetpassword";
+    globalThis.window.location.search = "?token=rst-code-55";
+    assert.deepEqual(auth.parseAuthUrlAction(), { mode: "reset-password", code: "rst-code-55" });
+
+    mockFetchHandler = async (input) => {
+      const s = typeof input === "string" ? input : input?.url || String(input);
+      if (s.includes("/iam/v4/auth/login-options")) {
+        return new Response(JSON.stringify([{ name: "Email & Password", provider: "iam" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (s.includes("/iam/v4/auth/validate-activation")) {
+        return new Response(JSON.stringify({ valid: true }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (s.includes("vault/super/users/list")) {
+        return new Response(JSON.stringify({ totalCount: 1, users: [{ userId: "bob-2", email: "bob@example.com", active: true }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ isSuccess: true, ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    try {
+      const opts = await auth.fetchLoginOptions();
+      assert.equal(opts.length, 1);
+      await auth.signUpAccount({ email: "new@example.com", password: "StrongPassword!123", firstName: "New", lastName: "User" });
+      const val = await auth.validateActivationCode("act-code-99");
+      assert.equal(val.valid, true);
+      await auth.activateAccount({ code: "act-code-99", password: "StrongPassword!123" });
+      await auth.resendActivationEmail("new@example.com");
+      await auth.recoverAccount("new@example.com");
+      await auth.resetAccountPassword({ code: "rst-code-55", password: "StrongPassword!123" });
+
+      client.setInMemoryTokens({ accessToken: "acc-super", expiresInSeconds: 300 });
+      const listRes = await api.listSuperUsers("bob");
+      assert.equal(listRes.users[0].userId, "bob-2");
+      await api.deactivateSuperUser({ userId: "bob-2", reason: "Hold", stepUpToken: "tok" });
+      await api.activateSuperUser({ userId: "bob-2", reason: "Clear", stepUpToken: "tok" });
+      await api.deleteSuperUser({ userId: "bob-2", reason: "Offboard", stepUpToken: "tok" });
+    } finally {
+      globalThis.window.location.pathname = "/";
+      globalThis.window.location.search = "";
+      mockFetchHandler = null;
+      client.clearInMemoryTokens();
+    }
+  });
 });

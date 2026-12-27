@@ -31,6 +31,7 @@ export const MFA_PURPOSES = [
   "vault_decrypt",
   "share_create",
   "share_claim",
+  "super_user_admin",
 ] as const;
 
 export type MfaPurpose = (typeof MFA_PURPOSES)[number];
@@ -390,7 +391,7 @@ export async function requireMfaStepUp(
     resourceId: string;
     stepUpToken: unknown;
     auditAction: string;
-    resourceType: "entry" | "file" | "key" | "crypto" | "share";
+    resourceType: "entry" | "file" | "key" | "crypto" | "share" | "user";
   }
 ): Promise<void> {
   if (!isMfaStepUpEnabled(ctx)) {

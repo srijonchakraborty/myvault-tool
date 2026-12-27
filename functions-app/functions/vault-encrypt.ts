@@ -1,5 +1,5 @@
 import { writeAuditEvent } from "@lib/audit";
-import { asInputObject, requireUser } from "@lib/auth";
+import { asInputObject, requireActiveUser } from "@lib/auth";
 import { fromBase64, sha256Hex, toBase64, toBytes, zeroize } from "@lib/crypto";
 import {
   VLTQ_SUITE_NAME,
@@ -32,7 +32,7 @@ import {
 const encoder = new TextEncoder();
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const rateCount = await ctx.cache.increment(`encrypt:${user.userId}`, 1, 60);
   if (rateCount > 40) {
     ctx.throwError(429, "VAULT_ENCRYPT_RATE_LIMITED", "Too many encryption requests. Wait a minute.");

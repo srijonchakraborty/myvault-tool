@@ -5,7 +5,7 @@ import {
   asInputObject,
   getMasterKekForVersion,
   getRequiredSecretBytes,
-  requireUser,
+  requireActiveUser,
   resolveAction,
   resolveCallerEmail,
   sendTemplateMail,
@@ -803,7 +803,7 @@ async function handleInspectOrClaimShare(
 }
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
 

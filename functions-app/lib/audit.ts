@@ -4,7 +4,7 @@ export type AuditOutcome = "success" | "denied" | "error";
 export interface AuditEventInput {
   action: string;
   outcome: AuditOutcome;
-  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt" | "share" | "team" | "org";
+  resourceType: "entry" | "file" | "key" | "crypto" | "mfa" | "salt" | "share" | "team" | "org" | "user";
   resourceId?: string;
   mfaVerified: boolean;
   reason?: string;

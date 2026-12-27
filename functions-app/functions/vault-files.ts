@@ -1,5 +1,5 @@
 import { writeAuditEvent } from "@lib/audit";
-import { asInputObject, requireUser, resolveAction } from "@lib/auth";
+import { asInputObject, requireActiveUser, resolveAction } from "@lib/auth";
 import { fromBase64, sha256Hex, toBase64, zeroize } from "@lib/crypto";
 import { requireMfaStepUp } from "@lib/mfa-guard";
 import { VLTQ_SUITE_NAME, validateVltQHeader } from "@lib/pqc";
@@ -27,7 +27,7 @@ import {
 } from "@lib/validation";
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
   const filesCol = ctx.blocks.data.collection<Record<string, unknown>>("VaultFile");

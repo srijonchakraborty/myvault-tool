@@ -1,5 +1,13 @@
 import { writeAuditEvent } from "@lib/audit";
-import { type AuthenticatedUser, asInputObject, requireUser, resolveAction } from "@lib/auth";
+import {
+  type AuthenticatedUser,
+  USER_BLOCKS_COLLECTION,
+  USER_PROFILES_COLLECTION,
+  asInputObject,
+  requireActiveUser,
+  resolveAction,
+  upsertUserProfileDirectoryEntry,
+} from "@lib/auth";
 import { SHARE_CHUNKS_COLLECTION, SHARE_LINKS_COLLECTION, validateRecipientEmail } from "@lib/share";
 import {
   extractCreatedId,
@@ -129,12 +137,25 @@ async function resolveTargetUserByEmailOrId(
     }
   } catch (err) {
     if (!targetUserId) {
-      ctx.throwError(
-        403,
-        "VAULT_DIRECTORY_UNAVAILABLE",
-        err instanceof Error ? err.message : "Could not look up user in Blocks IAM.",
-        "Ensure your role includes blocks-iam::iam::users or supply the target userId directly."
-      );
+      // Non-admin vault-member owners do not hold tenant-wide blocks-iam::iam::users.
+      // Fall back to exact-match active organization members indexed in mr_vault_user_profiles.
+      const profileDoc = await ctx.db
+        .collection(USER_PROFILES_COLLECTION)
+        .findOne({ email: ctx.db.safe(resolvedEmail) });
+      const profileOrgs = profileDoc && Array.isArray(profileDoc.orgIds) ? profileDoc.orgIds.map(String) : [];
+      if (profileDoc && typeof profileDoc.userId === "string" && profileDoc.userId.trim() && profileOrgs.includes(requiredOrgId)) {
+        targetUserId = profileDoc.userId.trim();
+        displayName = pickUserDisplayName(profileDoc, resolvedEmail);
+      } else {
+        ctx.throwError(
+          403,
+          "VAULT_DIRECTORY_UNAVAILABLE",
+          err instanceof Error
+            ? `${err.message} Ask the teammate to sign into this workspace once so their exact org profile can be verified, or ask an Org Admin to add them.`
+            : "Could not look up user in Blocks IAM.",
+          "Ensure the teammate has joined this organization in Mr. Vault or ask a vault-org-admin to add them."
+        );
+      }
     }
   }
 
@@ -144,6 +165,17 @@ async function resolveTargetUserByEmailOrId(
       "VAULT_MEMBER_NOT_FOUND",
       `No Blocks IAM account found for ${resolvedEmail || rawUserId}.`,
       "Invite or create the user in Organizations & IAM first."
+    );
+  }
+
+  const blockDoc = await ctx.db
+    .collection(USER_BLOCKS_COLLECTION)
+    .findOne({ userId: ctx.db.safe(targetUserId) });
+  if (blockDoc && (blockDoc.status === "inactive" || blockDoc.status === "deleted")) {
+    ctx.throwError(
+      403,
+      "VAULT_ACCOUNT_DISABLED",
+      "Target user account has been deactivated or removed by a Super Admin."
     );
   }
 
@@ -462,7 +494,8 @@ async function handleRemoveMember(ctx: FnContext, user: AuthenticatedUser, input
 }
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
+  await upsertUserProfileDirectoryEntry(ctx, user);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
   const orgId = normalizeOrgId(user.organizationId);

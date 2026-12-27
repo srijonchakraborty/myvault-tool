@@ -2,7 +2,7 @@ import { writeAuditEvent } from "@lib/audit";
 import {
   asInputObject,
   getMasterKekForVersion,
-  requireUser,
+  requireActiveUser,
 } from "@lib/auth";
 import { fromBase64, toBase64, zeroize } from "@lib/crypto";
 import { openPrivateKey, type PrivateKeyEnvelope } from "@lib/envelope";
@@ -24,7 +24,7 @@ import {
 const decoder = new TextDecoder();
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const decRate = await ctx.cache.increment(`decrypt:${user.userId}`, 1, 60);
   if (decRate > 40) {
     ctx.throwError(429, "VAULT_DECRYPT_RATE_LIMITED", "Too many decryption requests. Wait a minute.");

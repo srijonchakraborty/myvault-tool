@@ -559,4 +559,124 @@ describe("Blocks Function handlers end-to-end (functions-app/functions/*.ts)", (
       (e) => e.code === "VAULT_SHARE_REVOKED"
     );
   });
+
+  it("runs vault-super governance (deactivate, immediate kill-switch, activate, delete) and non-admin team invites", async () => {
+    const superAdmin = {
+      userId: "super-1",
+      email: "super@example.com",
+      displayName: "Super Admin",
+      roles: ["vault-super-admin"],
+      organizationId: "default",
+    };
+    const superAdminNonDefault = { ...superAdmin, organizationId: "org-acme" };
+    const state = createInMemoryPlatformState({
+      iamUsers: [
+        { itemId: "super-1", email: "super@example.com", displayName: "Super Admin", active: true, accountState: "Active", roles: { default: ["vault-super-admin"] } },
+        { itemId: "bob-2", email: "bob@example.com", displayName: "Bob Member", active: true, accountState: "Active", roles: { default: ["vault-member"] } },
+        { itemId: "carol-4", email: "carol@example.com", displayName: "Carol Member", active: true, accountState: "Active", roles: { default: ["vault-member"] } },
+      ],
+    });
+    const bob = { userId: "bob-2", email: "bob@example.com", displayName: "Bob", roles: ["vault-member"] };
+    const carol = { userId: "carol-4", email: "carol@example.com", displayName: "Carol", roles: ["vault-member"] };
+
+    // 1. Non-super-admin caller cannot access vault-super
+    await assert.rejects(
+      () => handlers["vault-super"]({ action: "users/list" }, state.makeContext(bob)),
+      (e) => e.code === "VAULT_SUPER_ADMIN_REQUIRED"
+    );
+
+    // 2. Super-admin can list users, cannot self-deactivate, and must be in default org
+    const listed = await handlers["vault-super"]({ action: "users/list" }, state.makeContext(superAdmin));
+    assert.equal(listed.users.length, 3);
+    await assert.rejects(
+      () => handlers["vault-super"]({ action: "users/deactivate", userId: "super-1" }, state.makeContext(superAdmin)),
+      (e) => e.code === "VAULT_SELF_ACTION_BLOCKED"
+    );
+    await assert.rejects(
+      () => handlers["vault-super"]({ action: "users/deactivate", userId: "bob-2" }, state.makeContext(superAdminNonDefault)),
+      (e) => e.code === "VAULT_DEFAULT_ORG_REQUIRED"
+    );
+    await assert.rejects(
+      () => handlers["vault-super"]({ action: "users/deactivate", userId: "bob-2" }, state.makeContext(superAdmin)),
+      (e) => e.code === "MFA_STEP_UP_REQUIRED"
+    );
+
+    // 3. Provision personal key, team membership (with non-admin invite fallback), and active share for Bob
+    await handlers["vault-teams"]({ action: "list" }, state.makeContext(carol));
+    const bobTeam = await handlers["vault-teams"]({ action: "create", name: "Bob Personal Team" }, state.makeContext(bob));
+    // Simulate vault-member lacking blocks-iam::iam::users on IAM calls for Carol lookup -> falls back to mr_vault_user_profiles
+    const bobCtxNoDir = state.makeContext(bob);
+    bobCtxNoDir.blocks.iam.users.exists = async () => { throw new Error("403"); };
+    bobCtxNoDir.blocks.iam.users.list = async () => { throw new Error("403"); };
+    await handlers["vault-teams"]({ action: "members/add", teamId: bobTeam.team.id, email: "carol@example.com", role: "editor" }, bobCtxNoDir);
+
+    const bobKey = await handlers["vault-keys"]({ action: "generate", label: "Bob Personal Key" }, state.makeContext(bob));
+    const bobEntry = await handlers["vault-encrypt"](
+      { plaintext: "bob secret", password: "bob-strong-pass-2026", salt: "SaltVal12345", keyPairId: bobKey.item.id, saveLabel: "Bob Note" },
+      state.makeContext(bob)
+    );
+    const shareTok = await mintStepUp(state, bob, "share_create", bobEntry.entry.id);
+    const bobShare = await handlers["vault-share"](
+      { action: "create", resourceType: "entry", resourceId: bobEntry.entry.id, recipientEmail: "carol@example.com", sendEmail: false, stepUpToken: shareTok },
+      state.makeContext(bob)
+    );
+
+    // 4. Super Admin deactivates Bob -> immediate backend kill-switch blocks Bob across all functions
+    const deactTok = await mintStepUp(state, superAdmin, "super_user_admin", "bob-2");
+    const deactRes = await handlers["vault-super"](
+      { action: "users/deactivate", userId: "bob-2", reason: "Policy hold", stepUpToken: deactTok },
+      state.makeContext(superAdmin)
+    );
+    assert.equal(deactRes.status, "inactive");
+    assert.ok(deactRes.revokedShares >= 1);
+    const revShareInspect1 = await handlers["vault-share"]({ action: "inspect", magicToken: bobShare.magicLink }, state.makeContext(carol));
+    assert.equal(revShareInspect1.share.status, "revoked");
+    await assert.rejects(
+      () => handlers["vault-salt"]({}, state.makeContext(bob)),
+      (e) => e.code === "VAULT_ACCOUNT_DISABLED"
+    );
+    await assert.rejects(
+      () => handlers["vault-keys"]({ action: "list" }, state.makeContext(bob)),
+      (e) => e.code === "VAULT_ACCOUNT_DISABLED"
+    );
+
+    // 5. Reactivate Bob -> immediately restores access, then create a second share before permanent delete
+    const actTok = await mintStepUp(state, superAdmin, "super_user_admin", "bob-2");
+    const actRes = await handlers["vault-super"](
+      { action: "users/activate", userId: "bob-2", reason: "Review completed", stepUpToken: actTok },
+      state.makeContext(superAdmin)
+    );
+    assert.equal(actRes.status, "active");
+    const restoredSalt = await handlers["vault-salt"]({}, state.makeContext(bob));
+    assert.equal(restoredSalt.length, 12);
+
+    const shareTok2 = await mintStepUp(state, bob, "share_create", bobEntry.entry.id);
+    const bobShare2 = await handlers["vault-share"](
+      { action: "create", resourceType: "entry", resourceId: bobEntry.entry.id, recipientEmail: "carol@example.com", sendEmail: false, stepUpToken: shareTok2 },
+      state.makeContext(bob)
+    );
+
+    // 6. Permanently Delete / Offboard Bob -> revokes team membership, magic share, personal key envelope, and cannot reactivate
+    const delTok = await mintStepUp(state, superAdmin, "super_user_admin", "bob-2");
+    const delRes = await handlers["vault-super"](
+      { action: "users/delete", userId: "bob-2", reason: "Offboarded user", stepUpToken: delTok },
+      state.makeContext(superAdmin)
+    );
+    assert.equal(delRes.status, "deleted");
+    assert.ok(delRes.cleanedTeams >= 1);
+    assert.ok(delRes.revokedShares >= 1);
+    assert.ok(delRes.purgedKeyEnvelopes >= 1);
+
+    await assert.rejects(
+      () => handlers["vault-salt"]({}, state.makeContext(bob)),
+      (e) => e.code === "VAULT_ACCOUNT_DISABLED"
+    );
+    const revShareInspect = await handlers["vault-share"]({ action: "inspect", magicToken: bobShare2.magicLink }, state.makeContext(carol));
+    assert.equal(revShareInspect.share.status, "revoked");
+    const reactAfterDeleteTok = await mintStepUp(state, superAdmin, "super_user_admin", "bob-2");
+    await assert.rejects(
+      () => handlers["vault-super"]({ action: "users/activate", userId: "bob-2", reason: "Try restore", stepUpToken: reactAfterDeleteTok }, state.makeContext(superAdmin)),
+      (e) => e.code === "VAULT_USER_DELETED"
+    );
+  });
 });

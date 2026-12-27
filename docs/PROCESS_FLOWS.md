@@ -4,23 +4,30 @@ This document captures **every end-to-end process flow** in **Mr. Vault** across
 
 ---
 
-## 1. Authentication & Multi-Org Workspace Switching Flow
+## 1. Self Sign-Up, CAPTCHA Authentication & Multi-Org Workspace Switching Flow
 
 ```mermaid
 sequenceDiagram
   actor User
   participant FE as Browser SPA (@seliseblocks/client)
-  participant IAM as SELISE Blocks IAM
+  participant IAM as SELISE Blocks IAM (CAPTCHA + Signup)
   participant API as Mr. Vault Functions
 
-  User->>FE: Open https://dxtabn-exboa.slsblx.com
-  FE->>IAM: auth.idp.redirectToProvider() [PKCE + State]
+  opt New User Self Sign-Up
+    User->>FE: Open #login-view -> Create Account
+    FE->>IAM: auth.signup({ email, firstName, lastName, password })
+    IAM-->>User: Email activation link (/oidc/activate?code=...)
+    User->>FE: Complete activation (auth.validateActivation + auth.activate)
+  end
+
+  User->>FE: Click Sign in with SELISE Blocks SSO
+  FE->>IAM: auth.idp.redirectToProvider() [PKCE + State + CAPTCHA]
   IAM-->>User: Hosted SSO Login (+ Layer 1 MFA if enabled)
   User->>FE: Redirect to /login/callback?code=...&state=...
   FE->>IAM: auth.idp.callback(url)
   IAM-->>FE: access_token + refresh_token (in memory) + session cookie
   FE->>IAM: iam.organizations.my()
-  IAM-->>FE: Organization list (default, org-2, ...)
+  IAM-->>FE: Organization list (default, personal org, ...)
   FE->>API: Refresh keys, entries, files, shares, teams, audit for active org
 
   Note over User,API: Switching Organization Workspace
@@ -32,22 +39,19 @@ sequenceDiagram
 
 ---
 
-## 2. Organization Provisioning & Custom RBAC Flow (App Portal + Blocks Portal)
+## 2. Personal Organization Provisioning & Super-Admin Governance Flow
 
 ```mermaid
 flowchart TD
-  Start["Admin Action (SELISE Blocks Portal, CLI, or In-App Orgs Tab)"]
-  MultiOrg{"isMultiOrgEnabled == true?"}
-  Enable["CLI: blocks iam organizations config save\n--multi-org-enabled --consent-for-multi-org-enable"]
-  CreateOrg["Create Organization\n(Blocks Portal / CLI / vault-org-admin In-App)"]
-  Roles["Custom RBAC Roles Provisioned:\n- vault-org-admin\n- vault-member\n- vault-viewer"]
-  Assign["Invite User & Assign Role\n(iam.users.create / iam.users.updateAccess)"]
-  ScopedSession["User signs in / switches Org -> JWT carries\norganizationId + assigned role permissions"]
+  Start["Signed-In User (vault-member / vault-org-admin / vault-super-admin)"]
+  MultiOrg["Tenant Policy: isMultiOrgEnabled + allowOrgCreationFromCloud"]
+  CreateOrg["Create Personal or Workspace Organization\niam.organizations.create() + auth.switchOrganization()"]
+  Roles["Custom RBAC Roles:\n- vault-super-admin (Tenant User Lifecycle)\n- vault-org-admin (Org Admin)\n- vault-member (Self Sign-Up Default + Teams + Personal Orgs)\n- vault-viewer (Read + Claim Only)"]
+  Super["vault-super Function (Default Org + MFA Step-Up):\nDeactivate / Activate / Delete-Offboard"]
+  KillSwitch["mr_vault_user_blocks + requireActiveUser()\nin all 11 vault-* Functions -> Immediate 403 VAULT_ACCOUNT_DISABLED"]
 
-  Start --> MultiOrg
-  MultiOrg -->|"No"| Enable --> CreateOrg
-  MultiOrg -->|"Yes"| CreateOrg
-  CreateOrg --> Roles --> Assign --> ScopedSession
+  Start --> MultiOrg --> CreateOrg --> Roles
+  Roles --> Super --> KillSwitch
 ```
 
 ---
@@ -174,7 +178,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-  Actors["All 10 vault-* Functions"]
+  Actors["All 11 vault-* Functions"]
   Sanitize["audit.ts redactLogData & sanitizeAuditReason\n(Strips passwords, salts, keys, tokens, Bearer)"]
   GwAudit["Data Gateway VaultAuditLog\n(accessLevel: 3, CREATE + READ only;\nEDIT/DELETE explicitly denied)"]
   Query["vault-audit Function\nFilter by active orgId + personal or active teamId"]

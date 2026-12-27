@@ -5,11 +5,11 @@
 ```mermaid
 flowchart TB
   Browser["Browser SPA (Zero-Crypto FE)\n@seliseblocks/client"]
-  IAM["SELISE Blocks IAM\nOIDC SSO + MFA (TOTP / Email OTP)"]
+  IAM["SELISE Blocks IAM\nSignup, CAPTCHA, OIDC SSO + MFA"]
   Mail["SELISE Blocks Mail\nVaultCustomLinkShare | VaultMagicShareLink\nVaultKeyPairVerificationCode | VaultKeyPairEmailShare"]
-  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + Key Codes + MFA Guard + Magic Share"]
+  FnApp["Blocks OS Function App (functions-app/)\nVLT2/VLTQ + Keystore + MFA Guard + Super Admin"]
   Secrets["Blocks Secrets\nVAULT_KEY_ENCRYPTION_MASTER_KEY (_V2)\nVAULT_MFA_GRANT_SECRET"]
-  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes | mr_vault_key_codes\nmr_vault_teams | mr_vault_team_members\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
+  FnDb["Function App DB (Backend-Only)\nmr_vault_key_envelopes | mr_vault_key_codes\nmr_vault_user_blocks | mr_vault_user_profiles\nmr_vault_teams | mr_vault_team_members\nmr_vault_mfa_challenges | mr_vault_mfa_grants\nmr_vault_share_links | mr_vault_share_chunks"]
   Gateway["Blocks Data Gateway (Custom RLS)\nVaultEntry | VaultKeyPair | VaultFile\nVaultShareLink | VaultTeam | VaultTeamMember | VaultAuditLog"]
   Storage["Blocks Data Storage (Azure, Private)\nPersonal (Creator-only) & Team ACL Dirs\nEncrypted .vault files"]
 
@@ -38,7 +38,7 @@ flowchart TB
    - Proxies encrypted file downloads and shared item claims so every access enforces MFA step-up and writes an audit event.
 4. **Backend-only Function DB (`ctx.db`):**
    - Completely unreachable directly from browsers or GraphQL.
-   - Authoritative store for `mr_vault_teams` & `mr_vault_team_members`, plus `mr_vault_key_envelopes`, `mr_vault_key_codes` (SHA-256 hashed 6-digit Public & Private Key ZIP verification codes), `mr_vault_mfa_challenges`, `mr_vault_mfa_grants`, `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ or keypair ZIP chunks).
+   - Authoritative store for `mr_vault_user_blocks` (immediate Super-Admin kill-switch checked by `requireActiveUser` across every `vault-*` endpoint) & `mr_vault_user_profiles` (org-scoped team invite exact-match index), `mr_vault_teams` & `mr_vault_team_members`, plus `mr_vault_key_envelopes`, `mr_vault_key_codes` (SHA-256 hashed 6-digit Public & Private Key ZIP verification codes), `mr_vault_mfa_challenges`, `mr_vault_mfa_grants`, `mr_vault_share_links` (hashed magic token + claim counters), and `mr_vault_share_chunks` (server-sealed 384 KiB VLTQ or keypair ZIP chunks).
 5. **Blocks Data Gateway (owner & team-scoped RLS):**
    - `VaultEntry`, `VaultKeyPair`, `VaultFile`, `VaultShareLink`, `VaultTeam`, `VaultTeamMember`, and `VaultAuditLog` all enforce `accessLevel: 3` (`Custom`) using `CreatedBy == UserId` and `EXISTS_IN VaultTeamMember` rules plus organization scoping (`orgId`).
    - Never holds plaintext passwords, salts, raw private keys, raw magic tokens, or wrapped envelopes.
@@ -159,4 +159,5 @@ sequenceDiagram
 | `vault-files` | `POST /vault/files/list`, `upload`, `download`, `delete` | `signed-in` | 10 MiB | Required for `download` (`file_download`) |
 | `vault-share` | `POST /vault/share/create`, `list`, `inspect`, `claim`, `revoke` | `signed-in` | 10 MiB | Required for `create` (`share_create`) and `claim` (`share_claim`) |
 | `vault-teams` | `POST /vault/teams/list`, `get`, `create`, `update`, `archive`, `members/*`, `directory` | `signed-in` | 1 MiB | Role-gated (`owner` / `editor` / `viewer`) |
+| `vault-super` | `POST /vault/super/users/list`, `deactivate`, `activate`, `delete` | `signed-in` | 128 KiB | Required (`vault-super-admin` + Default Org + `super_user_admin`) |
 | `vault-audit` | `POST /vault/audit/list` | `signed-in` | default | No (own + team metadata only) |

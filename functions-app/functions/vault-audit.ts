@@ -1,9 +1,9 @@
-import { asInputObject, requireUser } from "@lib/auth";
+import { asInputObject, requireActiveUser } from "@lib/auth";
 import { extractItemId, listAllCollectionItems } from "@lib/storage";
 import { getUserTeamJoinedAtMap, listUserActiveTeamMap, normalizeOrgId } from "@lib/teams";
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const filterTeamId = typeof input.teamId === "string" ? input.teamId.trim() : "";
   const callerOrg = normalizeOrgId(user.organizationId);

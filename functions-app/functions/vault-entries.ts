@@ -1,12 +1,12 @@
 import { writeAuditEvent } from "@lib/audit";
-import { asInputObject, requireUser, resolveAction } from "@lib/auth";
+import { asInputObject, requireActiveUser, resolveAction } from "@lib/auth";
 import { requireMfaStepUp } from "@lib/mfa-guard";
 import { extractItemId, extractSingleItem, listAllCollectionItems } from "@lib/storage";
 import { authorizeVaultResource, listUserActiveTeamMap, normalizeOrgId } from "@lib/teams";
 import { validateResourceId } from "@lib/validation";
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
   const col = ctx.blocks.data.collection<Record<string, unknown>>("VaultEntry");

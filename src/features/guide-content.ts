@@ -11,23 +11,23 @@ export interface ProcessFlowCard {
 export const PROCESS_FLOW_CARDS: ProcessFlowCard[] = [
   {
     id: "flow-auth-org",
-    title: "1. Sign-In & Multi-Org Workspace Switching",
-    summary: "Hosted OIDC PKCE login + optional Layer-1 MFA, followed by instant workspace switching between SELISE Blocks organizations.",
+    title: "1. Self Sign-Up, CAPTCHA Sign-In & Multi-Org Switching",
+    summary: "Public self sign-up with Blocks IAM CAPTCHA protection, account activation, hosted OIDC PKCE login, and workspace switching.",
     steps: [
-      "Open https://dxtabn-exboa.slsblx.com over HTTPS and click Sign in with SELISE Blocks SSO (PKCE code exchange on /login/callback).",
-      "In the app header, select an active organization from the Workspace dropdown (calls blocksClient.auth.switchOrganization).",
-      "Bearer tokens refresh in memory and all keys, entries, files, teams, and audit logs re-scope to the active organization."
+      "Open https://dxtabn-exboa.slsblx.com over HTTPS: create a new account (Create Account), activate via email (/oidc/activate), or click Sign in with SELISE Blocks SSO.",
+      "Self-registered accounts start strictly with the least-privilege vault-member role (never admin or super-admin).",
+      "In the app header, select an active workspace from the Workspace dropdown (calls blocksClient.auth.switchOrganization)."
     ],
     guardrail: "Never stores raw tokens in localStorage; multi-org data stays isolated per OrganizationId."
   },
   {
     id: "flow-orgs-teams",
-    title: "2. Organization & Team Management (App + Blocks Portal)",
-    summary: "Provision organizations in Blocks Portal (or with Org Admin permission), assign RBAC roles, and create Team Vaults with least-privilege member roles.",
+    title: "2. Personal Organizations & Any-User Team Vaults",
+    summary: "Any signed-in user can create their own Personal Organization or Team Vault, add active org teammates, and collaborate with role-gated ACLs.",
     steps: [
-      "Admins manage organizations and invite users in the Orgs & Teams tab or SELISE Blocks Portal using roles: vault-org-admin, vault-member, or vault-viewer.",
-      "Inside the active organization, create a Team Vault (Private or Org-visible); you become team owner automatically.",
-      "Add active organization teammates by email as owner (full admin + delete/export), editor (encrypt/upload/share), or viewer (decrypt/download/inspect)."
+      "Open Orgs & Teams to create your Personal Organization (isolated IAM workspace) or invite teammates if holding vault-org-admin.",
+      "Inside any active organization, any vault-member user can create a Team Vault (Private or Org-visible) and become its initial owner.",
+      "Team owners add org teammates by email as owner (manage team/keys/members), editor (encrypt/upload/share), or viewer (decrypt/download/inspect)."
     ],
     guardrail: "Enforced by both backend Team ACL checks and Data Gateway Custom (accessLevel: 3) EXISTS_IN RLS policies."
   },
@@ -95,13 +95,18 @@ export const ROLE_CAPABILITY_ROWS: Array<{
 }> = [
   {
     surface: "Blocks IAM",
+    role: "vault-super-admin",
+    capabilities: "View tenant user directory, deactivate/reactivate accounts, and permanently delete/offboard users (requires Default Org + MFA)"
+  },
+  {
+    surface: "Blocks IAM",
     role: "vault-org-admin",
     capabilities: "View/create/manage organizations, invite/update/revoke org users, assign roles, store & email share items"
   },
   {
     surface: "Blocks IAM",
     role: "vault-member",
-    capabilities: "Switch orgs, create teams, store personal/team keys & files, send Magic-Link emails, change own password"
+    capabilities: "Self sign-up default role: switch orgs, create Personal Orgs & Team Vaults, store keys/files, send Magic Links, change password"
   },
   {
     surface: "Blocks IAM",

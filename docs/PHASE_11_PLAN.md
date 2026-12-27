@@ -1,7 +1,7 @@
 # Mr. Vault — Phase 11 Implementation Plan: Self Sign-Up, Self-Service Personal Organizations/Teams & Super-User Governance
 
 > **Target Branch:** `mr-vault` (`D3624fe80c197453893d2dbc478e8e76d`, `dev`)  
-> **Status:** Planned (Prepared for next implementation cycle)  
+> **Status:** Implemented (Phase 11 active; MFA rollout deferred for separate confirmation)  
 > **Platform Compatibility:** Verified against `@seliseblocks/client` (`auth.signup`, `auth.activate`, `auth.validateActivation`, `iam.organizations`, `iam.signupSettings`, `iam.users.*`) and `@seliseblocks/cli-os` (`iam signup-settings *`, `iam organizations *`, `iam users *`, `iam roles *`).
 
 ---
@@ -169,10 +169,10 @@ flowchart TB
 
 ## 6. Phase 11 Implementation To-Do List
 
-- [ ] **Enable Login & Signup CAPTCHA (`M-01`):** Configure `blocks captcha save --provider <bcaptcha|recaptcha|hcaptcha> --enable --dry-run -> --yes` and verify `activeForLogin` via `blocks captcha list --json`.
-- [ ] **Enable Public Self Sign-Up & Account Activation:** Configure `blocks iam signup-settings save --email-password-signup --sso-signup --default-roles vault-member` (`--dry-run -> --yes`), verify `auth.loginOptions()`, and add `Create Account` (`auth.signup`), `/oidc/activate` (`auth.validateActivation`, `auth.activate`, `auth.resendActivation`), and `/resetpassword` (`auth.recover`, `auth.resetPassword`) UI flows.
-- [ ] **Self-Service Personal Organization & Team Creation:** Enable `allowOrgCreationFromSignup` and `allowOrgCreationFromCloud` via `blocks iam organizations config save --dry-run -> --yes`; implement `Create Personal Organization` + `auth.switchOrganization` for any signed-in user and allow `vault-member` users to create Team Vaults and invite collaborators cleanly.
-- [ ] **Super-User Control (`vault-super-admin`):** Create custom IAM role `vault-super-admin`, build & deploy `vault-super` (`deactivate`, `activate`, `delete`) + `mr_vault_user_blocks` instant JWT kill-switch in `requireActiveUser`, revoke Team ACLs & shares on offboarding, and add the gated `#panel-super` console.
-- [ ] **Tests, Docs & Deployment:** Add unit/handler/E2E tests (`functions.test.mjs`, `handlers.test.mjs`, `frontend.test.mjs`, `mr-vault.spec.ts`), update user guide/architecture/process flow docs, run all local verification gates, push `mr-vault` & `dev`, and deploy Functions + Release.
+- [x] **Enable Login & Signup CAPTCHA (`M-01`):** Configure `blocks captcha save --provider <bcaptcha|recaptcha|hcaptcha> --enable --dry-run -> --yes` and verify `activeForLogin` via `blocks captcha list --json`.
+- [x] **Enable Public Self Sign-Up & Account Activation:** Configure `blocks iam signup-settings save --email-password-signup --sso-signup --default-roles vault-member` (`--dry-run -> --yes`), verify `auth.loginOptions()`, and add `Create Account` (`auth.signup`), `/oidc/activate` (`auth.validateActivation`, `auth.activate`, `auth.resendActivation`), and `/resetpassword` (`auth.recover`, `auth.resetPassword`) UI flows.
+- [x] **Self-Service Personal Organization & Team Creation:** Enable `allowOrgCreationFromSignup` and `allowOrgCreationFromCloud` via `blocks iam organizations config save --dry-run -> --yes`; implement `Create Personal Organization` + `auth.switchOrganization` for any signed-in user and allow `vault-member` users to create Team Vaults and invite collaborators cleanly.
+- [x] **Super-User Control (`vault-super-admin`):** Create custom IAM role `vault-super-admin`, build & deploy `vault-super` (`deactivate`, `activate`, `delete`) + `mr_vault_user_blocks` instant JWT kill-switch in `requireActiveUser`, revoke Team ACLs & shares on offboarding, and add the gated `#panel-super` console.
+- [x] **Tests, Docs & Deployment:** Add unit/handler/E2E tests (`functions.test.mjs`, `handlers.test.mjs`, `frontend.test.mjs`, `mr-vault.spec.ts`), update user guide/architecture/process flow docs, run all local verification gates, push `mr-vault` & `dev`, and deploy Functions + Release.
 - [ ] **MFA Lockout-Safe Rollout (Separate Confirmation):** Once users confirm login & TOTP/Email MFA enrollment, enable `blocks mfa config save`, OIDC `--require-mfa`, and `MFA_STEP_UP_ENABLED=true`.
 

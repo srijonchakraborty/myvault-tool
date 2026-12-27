@@ -6,7 +6,7 @@ import {
   asInputObject,
   getMasterKekForVersion,
   getRequiredSecretBytes,
-  requireUser,
+  requireActiveUser,
   resolveAction,
   sendTemplateMail,
 } from "@lib/auth";
@@ -647,7 +647,7 @@ async function handleSendKeyZipEmail(ctx: FnContext, user: AuthenticatedUser, in
 }
 
 export default async function (rawInput: unknown, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const input = asInputObject(rawInput);
   const action = resolveAction(ctx, input, "list");
 

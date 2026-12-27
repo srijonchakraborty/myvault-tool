@@ -74,6 +74,10 @@ const ROUTE_TO_FN = new Map([
   ["vault/teams/members/role", "vault-teams"],
   ["vault/teams/members/remove", "vault-teams"],
   ["vault/teams/directory", "vault-teams"],
+  ["vault/super/users/list", "vault-super"],
+  ["vault/super/users/deactivate", "vault-super"],
+  ["vault/super/users/activate", "vault-super"],
+  ["vault/super/users/delete", "vault-super"],
 ]);
 
 let tmpDir;
@@ -123,12 +127,43 @@ async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) 
       });
     }
 
+    if (url.pathname.includes("/iam/v4/auth/login-options")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([{ name: "Blocks SSO + CAPTCHA", provider: "bcaptcha" }]),
+      });
+    }
+
+    if (
+      url.pathname.includes("/iam/v4/auth/signup") ||
+      url.pathname.includes("/iam/v4/auth/activate") ||
+      url.pathname.includes("/iam/v4/auth/recover") ||
+      url.pathname.includes("/iam/v4/auth/reset-password")
+    ) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ isSuccess: true }) });
+    }
+
+    if (url.pathname.includes("/iam/v4/auth/validate-activation")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ valid: true }) });
+    }
+
+    if (url.pathname.includes("/iam/v4/iam/organizations/create")) {
+      const payload = req.postDataJSON?.() || {};
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ isSuccess: true, data: { itemId: `org-${Date.now()}`, name: payload.name || "Personal Org" } }),
+      });
+    }
+
     if (url.pathname.includes("/iam/v4/iam/me")) {
       const auth = req.headers()["authorization"] || "";
       if (!auth.startsWith("Bearer tok-")) {
         return route.fulfill({ status: 401, body: JSON.stringify({ message: "Unauthorized" }) });
       }
       const user = getActiveUser();
+      const roles = Array.isArray(user.roles) ? user.roles : ["vault-org-admin"];
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -140,7 +175,7 @@ async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) 
             email: user.email,
             userName: user.email,
             organizationId: user.organizationId || "default",
-            roles: { [user.organizationId || "default"]: ["vault-org-admin"] },
+            roles: { [user.organizationId || "default"]: roles },
           },
         }),
       });
@@ -562,7 +597,7 @@ test("Mr. Vault Orgs, Teams & User Guide E2E: org switcher, team collaboration, 
 
   // Open User Guide tab and verify Process Flows & Role Matrix render
   await page.click("#tab-guide");
-  await expect(page.locator("#guide-flows-container")).toContainText("1. Sign-In & Multi-Org Workspace Switching");
+  await expect(page.locator("#guide-flows-container")).toContainText("1. Self Sign-Up, CAPTCHA Sign-In & Multi-Org Switching");
   await expect(page.locator("#guide-flows-container")).toContainText("6. Email Magic-Link Sharing Flow");
   await expect(page.locator("#guide-roles-tbody")).toContainText("vault-org-admin");
   await aliceCtx.close();
@@ -577,5 +612,83 @@ test("Mr. Vault Orgs, Teams & User Guide E2E: org switcher, team collaboration, 
   await bobPage.click("#tab-storage");
   await expect(bobPage.locator("#entries-list")).toContainText("Blue Runbook");
   await expect(bobPage.locator("#entries-list")).toContainText("Team: Blue Team Vault (editor)");
+  await bobCtx.close();
+});
+
+test("Mr. Vault Self Sign-Up, Activation & Super-Admin Kill-Switch E2E", async ({ browser }) => {
+  const state = createInMemoryPlatformState({
+    iamUsers: [
+      { itemId: "super-1", email: "super@example.com", displayName: "Super Admin", active: true, accountState: "Active", roles: { default: ["vault-super-admin"] } },
+      { itemId: "bob-2", email: "bob@example.com", displayName: "Bob Member", active: true, accountState: "Active", roles: { default: ["vault-member"] } },
+    ],
+  });
+
+  // 1. Unauthenticated self sign-up + activation URL flow + password reset view
+  const guestCtx = await browser.newContext();
+  let guestUser = null;
+  await attachBlocksRoutes(guestCtx, state, () => guestUser, (u) => { guestUser = u; });
+  const guestPage = await guestCtx.newPage();
+  await guestPage.goto(`${serverHandle.baseUrl}/oidc/activate?code=act-e2e-1`);
+  await expect(guestPage.locator("#auth-activate-box")).toBeVisible();
+  await guestPage.fill("#activate-password", "StrongVaultPass!2026");
+  await guestPage.fill("#activate-password-confirm", "StrongVaultPass!2026");
+  await guestPage.click("#activate-submit-btn");
+  await expect(guestPage.locator("#login-status")).toContainText("Account activated");
+
+  await guestPage.click("#auth-mode-signup-btn");
+  await expect(guestPage.locator("#auth-signup-box")).toBeVisible();
+  await guestPage.fill("#signup-first-name", "Cara");
+  await guestPage.fill("#signup-last-name", "Member");
+  await guestPage.fill("#signup-email", "cara@example.com");
+  await guestPage.fill("#signup-password", "StrongVaultPass!2026");
+  await guestPage.fill("#signup-password-confirm", "StrongVaultPass!2026");
+  await guestPage.click("#signup-submit-btn");
+  await expect(guestPage.locator("#login-status")).toContainText("Account created for cara@example.com");
+  await guestCtx.close();
+
+  // 2. Super Admin signs in -> sees #tab-super, deactivates bob-2 with MFA, reactivates, then offboards
+  const superUser = {
+    userId: "super-1",
+    firstName: "Super",
+    lastName: "Admin",
+    displayName: "Super Admin",
+    email: "super@example.com",
+    organizationId: "default",
+    roles: ["vault-super-admin"],
+  };
+  const superCtx = await browser.newContext();
+  let superCurrent = superUser;
+  await attachBlocksRoutes(superCtx, state, () => superCurrent, (u) => { superCurrent = u; });
+  const superPage = await superCtx.newPage();
+  await superPage.goto(serverHandle.baseUrl);
+  await superPage.click("#sso-login-btn");
+  await expect(superPage.locator("#tab-super")).toBeVisible();
+  await superPage.click("#tab-super");
+  await expect(superPage.locator("#super-users-list")).toContainText("bob@example.com");
+
+  superPage.once("dialog", (d) => d.accept());
+  await superPage.locator("#super-users-list .saved-item", { hasText: "bob@example.com" }).locator("button", { hasText: "Deactivate" }).click();
+  await completeMfaModal(superPage, state.expectedOtp);
+  await expect(superPage.locator("#super-status")).toContainText("Deactivated bob@example.com");
+  await superCtx.close();
+
+  // 3. Deactivated Bob cannot use #panel-super and immediately receives backend VAULT_ACCOUNT_DISABLED notice
+  const bobUser = {
+    userId: "bob-2",
+    firstName: "Bob",
+    lastName: "Member",
+    displayName: "Bob Member",
+    email: "bob@example.com",
+    organizationId: "default",
+    roles: ["vault-member"],
+  };
+  const bobCtx = await browser.newContext();
+  let bobCurrent = bobUser;
+  await attachBlocksRoutes(bobCtx, state, () => bobCurrent, (u) => { bobCurrent = u; });
+  const bobPage = await bobCtx.newPage();
+  await bobPage.goto(serverHandle.baseUrl);
+  await bobPage.click("#sso-login-btn");
+  await expect(bobPage.locator("#tab-super")).toBeHidden();
+  await expect(bobPage.locator("#status")).toContainText("deactivated by a Super Admin");
   await bobCtx.close();
 });

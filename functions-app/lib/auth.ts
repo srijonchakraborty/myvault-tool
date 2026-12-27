@@ -4,6 +4,8 @@ import { fromBase64, zeroize } from "./crypto.js";
 export const SECRET_MASTER_KEK = "VAULT_KEY_ENCRYPTION_MASTER_KEY";
 export const SECRET_MASTER_KEK_V2 = "VAULT_KEY_ENCRYPTION_MASTER_KEY_V2";
 export const SECRET_MFA_GRANT = "VAULT_MFA_GRANT_SECRET";
+export const USER_BLOCKS_COLLECTION = "mr_vault_user_blocks";
+export const USER_PROFILES_COLLECTION = "mr_vault_user_profiles";
 
 export interface AuthenticatedUser {
   userId: string;
@@ -36,6 +38,67 @@ export function requireUser(ctx: FnContext): AuthenticatedUser {
     roles: user.roles || [],
     impersonated: Boolean(user.impersonated),
   };
+}
+
+export async function requireActiveUser(ctx: FnContext): Promise<AuthenticatedUser> {
+  const user = requireUser(ctx);
+  const blockDoc = await ctx.db
+    .collection(USER_BLOCKS_COLLECTION)
+    .findOne({ userId: ctx.db.safe(user.userId) });
+  const status = blockDoc && typeof blockDoc.status === "string" ? blockDoc.status.toLowerCase() : "active";
+  if (status === "inactive" || status === "deleted") {
+    ctx.throwError(
+      403,
+      "VAULT_ACCOUNT_DISABLED",
+      status === "deleted"
+        ? "This Mr. Vault account has been removed by a Super Admin."
+        : "This Mr. Vault account has been deactivated by a Super Admin.",
+      "Contact a Mr. Vault Super Admin to restore access."
+    );
+  }
+  return user;
+}
+
+export function isCallerSuperAdmin(ctx: FnContext, user: AuthenticatedUser): boolean {
+  if (!user.roles.includes("vault-super-admin")) return false;
+  const allowRaw =
+    ctx.config && typeof ctx.config.VAULT_SUPER_ADMIN_USER_IDS === "string"
+      ? ctx.config.VAULT_SUPER_ADMIN_USER_IDS.trim()
+      : "";
+  if (!allowRaw) return true;
+  const allowedIds = allowRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return allowedIds.length === 0 || allowedIds.includes(user.userId);
+}
+
+export async function upsertUserProfileDirectoryEntry(ctx: FnContext, user: AuthenticatedUser): Promise<void> {
+  const email = user.email.trim().toLowerCase();
+  if (!user.userId || !email || !email.includes("@")) return;
+  const orgId = user.organizationId.trim() || "default";
+  try {
+    const existing = await ctx.db
+      .collection(USER_PROFILES_COLLECTION)
+      .findOne({ userId: ctx.db.safe(user.userId) });
+    const prevOrgs = existing && Array.isArray(existing.orgIds) ? existing.orgIds.map(String) : [];
+    const orgIds = [...new Set([...prevOrgs, orgId])];
+    await ctx.db.collection(USER_PROFILES_COLLECTION).updateOne(
+      { userId: ctx.db.safe(user.userId) },
+      {
+        $set: {
+          userId: user.userId,
+          email,
+          displayName: user.displayName || email,
+          orgIds,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      { upsert: true }
+    );
+  } catch {
+    // Best-effort profile index for least-privilege team member invites.
+  }
 }
 
 export function assertOwner(ctx: FnContext, recordOwnerId: unknown, callerUserId: string, resourceName: string): void {
@@ -122,6 +185,9 @@ export function resolveAction(ctx: FnContext, input: Record<string, unknown>, de
   if (parts.length >= 2 && parts[parts.length - 2]?.toLowerCase() === "members") {
     return `members/${last.toLowerCase()}`;
   }
+  if (parts.length >= 2 && parts[parts.length - 2]?.toLowerCase() === "users") {
+    return `users/${last.toLowerCase()}`;
+  }
   if (
     last &&
     ![
@@ -133,6 +199,7 @@ export function resolveAction(ctx: FnContext, input: Record<string, unknown>, de
       "vault-salt",
       "vault-share",
       "vault-teams",
+      "vault-super",
       "mfa",
       "keys",
       "entries",
@@ -141,6 +208,7 @@ export function resolveAction(ctx: FnContext, input: Record<string, unknown>, de
       "salt",
       "share",
       "teams",
+      "super",
     ].includes(last)
   ) {
     return last.toLowerCase();

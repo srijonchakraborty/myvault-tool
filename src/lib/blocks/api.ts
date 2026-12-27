@@ -9,7 +9,8 @@ export type MfaPurpose =
   | "key_export"
   | "vault_decrypt"
   | "share_create"
-  | "share_claim";
+  | "share_claim"
+  | "super_user_admin";
 
 export interface KeyPairSummary {
   id: string;
@@ -119,6 +120,20 @@ export interface TeamDirectoryUser {
   active: boolean;
   accountState: string;
   roles: string[];
+}
+
+export interface SuperUserSummary {
+  userId: string;
+  email: string;
+  displayName: string;
+  active: boolean;
+  iamActive: boolean;
+  accountState: string;
+  blockStatus: string;
+  blockReason: string;
+  roles: string[];
+  organizations: string[];
+  updatedAt: string;
 }
 
 export interface ShareLinkSummary {
@@ -516,6 +531,41 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
 
     revokeShare(shareId: string): Promise<{ ok: boolean; shareId: string; status: string }> {
       return callFn("vault/share/revoke", { action: "revoke", shareId }, writeOpts);
+    },
+
+    listSuperUsers(search = ""): Promise<{ totalCount: number; users: SuperUserSummary[] }> {
+      return callFn("vault/super/users/list", { action: "users/list", search }, readOpts);
+    },
+
+    deactivateSuperUser(params: {
+      userId: string;
+      reason?: string;
+      stepUpToken?: string;
+    }): Promise<{ ok: boolean; userId: string; status: string; iamDeactivated: boolean }> {
+      return callFn("vault/super/users/deactivate", { action: "users/deactivate", ...params }, writeOpts);
+    },
+
+    activateSuperUser(params: {
+      userId: string;
+      reason: string;
+      stepUpToken?: string;
+    }): Promise<{ ok: boolean; userId: string; status: string; iamActivated: boolean }> {
+      return callFn("vault/super/users/activate", { action: "users/activate", ...params }, writeOpts);
+    },
+
+    deleteSuperUser(params: {
+      userId: string;
+      reason?: string;
+      stepUpToken?: string;
+    }): Promise<{
+      ok: boolean;
+      userId: string;
+      status: string;
+      cleanedTeams: number;
+      revokedShares: number;
+      purgedKeyEnvelopes: number;
+    }> {
+      return callFn("vault/super/users/delete", { action: "users/delete", ...params }, writeOpts);
     },
   };
 }

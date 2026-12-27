@@ -17,8 +17,119 @@
     <p class="hint">All post-quantum cryptography, key sealing, storage access, and MFA verification run exclusively on SELISE Blocks OS backend Functions.</p>
     <div class="actions">
       <button id="sso-login-btn" type="button">Sign in with SELISE Blocks SSO</button>
+      <button id="auth-mode-signup-btn" type="button" class="plain">Create Account</button>
+      <button id="auth-mode-activate-btn" type="button" class="plain small">Activate Account</button>
+      <button id="auth-mode-recover-btn" type="button" class="plain small">Reset Password</button>
     </div>
+    <p id="login-options-hint" class="hint"></p>
     <p id="login-status" role="status" class="status-banner"></p>
+
+    <div id="auth-signup-box" class="save-box" hidden>
+      <h3>Create Personal Mr. Vault Account</h3>
+      <p class="hint">Self-registered users start with the least-privilege <code>vault-member</code> role and can create Personal Organizations &amp; Team Vaults after email activation.</p>
+      <form id="signup-form" autocomplete="on">
+        <div class="field-grid">
+          <div>
+            <label for="signup-first-name">First name</label>
+            <input id="signup-first-name" type="text" maxlength="80" required placeholder="First name">
+          </div>
+          <div>
+            <label for="signup-last-name">Last name</label>
+            <input id="signup-last-name" type="text" maxlength="80" required placeholder="Last name">
+          </div>
+        </div>
+        <label for="signup-email">Email address</label>
+        <input id="signup-email" type="email" autocomplete="email" required placeholder="you@example.com">
+        <div class="field-grid">
+          <div>
+            <label for="signup-password">Password (min 12 chars + upper/lower/digit/symbol)</label>
+            <input id="signup-password" type="password" minlength="12" autocomplete="new-password" required placeholder="At least 12 characters">
+          </div>
+          <div>
+            <label for="signup-password-confirm">Confirm password</label>
+            <input id="signup-password-confirm" type="password" minlength="12" autocomplete="new-password" required placeholder="Repeat password">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="signup-submit-btn" type="submit">Create Account</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="auth-activate-box" class="save-box" hidden>
+      <h3>Activate Invited or New Account</h3>
+      <p class="hint">Enter the activation code from your email (or open the emailed <code>/oidc/activate?code=…</code> link directly) and set your password.</p>
+      <form id="activate-form" autocomplete="off">
+        <label for="activate-code">Activation code</label>
+        <input id="activate-code" type="text" required placeholder="Paste emailed activation code">
+        <div class="field-grid">
+          <div>
+            <label for="activate-first-name">First name (optional)</label>
+            <input id="activate-first-name" type="text" maxlength="80" placeholder="First name">
+          </div>
+          <div>
+            <label for="activate-last-name">Last name (optional)</label>
+            <input id="activate-last-name" type="text" maxlength="80" placeholder="Last name">
+          </div>
+        </div>
+        <div class="field-grid">
+          <div>
+            <label for="activate-password">Set password (min 12 chars)</label>
+            <input id="activate-password" type="password" minlength="12" autocomplete="new-password" required placeholder="At least 12 characters">
+          </div>
+          <div>
+            <label for="activate-password-confirm">Confirm password</label>
+            <input id="activate-password-confirm" type="password" minlength="12" autocomplete="new-password" required placeholder="Repeat password">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="activate-submit-btn" type="submit">Activate Account</button>
+        </div>
+      </form>
+      <hr class="auth-sep">
+      <div class="field-grid">
+        <div>
+          <label for="resend-activation-email">Did not receive activation mail?</label>
+          <input id="resend-activation-email" type="email" autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="align-end-hint">
+          <button id="resend-activation-btn" type="button" class="plain small">Resend Activation Email</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="auth-recover-box" class="save-box" hidden>
+      <h3>Forgot or Reset Password</h3>
+      <form id="recover-form" autocomplete="on">
+        <div class="field-grid">
+          <div>
+            <label for="recover-email">Account email address</label>
+            <input id="recover-email" type="email" autocomplete="email" required placeholder="you@example.com">
+          </div>
+          <div class="align-end-hint">
+            <button id="recover-submit-btn" type="submit" class="plain">Send Reset Email</button>
+          </div>
+        </div>
+      </form>
+      <hr class="auth-sep">
+      <form id="reset-password-form" autocomplete="off">
+        <label for="reset-code">Reset code / token</label>
+        <input id="reset-code" type="text" required placeholder="Paste reset code from email">
+        <div class="field-grid">
+          <div>
+            <label for="reset-password">New password (min 12 chars)</label>
+            <input id="reset-password" type="password" minlength="12" autocomplete="new-password" required placeholder="At least 12 characters">
+          </div>
+          <div>
+            <label for="reset-password-confirm">Confirm new password</label>
+            <input id="reset-password-confirm" type="password" minlength="12" autocomplete="new-password" required placeholder="Repeat password">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="reset-submit-btn" type="submit">Update Password</button>
+        </div>
+      </form>
+    </div>
   </section>
 
   <div id="app-view" hidden>
@@ -50,6 +161,7 @@
       <button id="tab-mfa" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-mfa" tabindex="-1">MFA &amp; Security</button>
       <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1">Audit</button>
       <button id="tab-guide" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1">User Guide</button>
+      <button id="tab-super" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-super" tabindex="-1" hidden>Super Admin <span id="super-tab-count" class="tab-count">0</span></button>
     </nav>
 
     <!-- Tab 1: Encrypt / Decrypt -->
@@ -317,17 +429,17 @@
           <p id="orgs-status" role="status" class="status-banner" data-tone="info"></p>
 
           <div class="save-box">
-            <h3>Create organization workspace</h3>
-            <p class="hint">Organizations isolate members and vaults. You can create organizations here (when cloud org creation is enabled) or in the SELISE Blocks OS Portal.</p>
+            <h3>Create Personal or Workspace Organization</h3>
+            <p class="hint">Any signed-in user can create an isolated Personal Organization (when enabled in tenant policy) to organize Team Vaults and members separately from the default workspace.</p>
             <form id="org-create-form" autocomplete="off">
               <div class="field-grid">
                 <div>
                   <label for="org-name-input">Organization name</label>
-                  <input id="org-name-input" type="text" maxlength="120" required placeholder="e.g. Acme Security Team">
+                  <input id="org-name-input" type="text" maxlength="120" required placeholder="e.g. Personal Vault or Security Team">
                 </div>
                 <div>
                   <label for="org-desc-input">Description (optional)</label>
-                  <input id="org-desc-input" type="text" maxlength="240" placeholder="Workspace purpose">
+                  <input id="org-desc-input" type="text" maxlength="240" placeholder="Personal workspace or team purpose">
                 </div>
               </div>
               <div class="actions">
@@ -550,6 +662,35 @@
               <tbody id="guide-roles-tbody"></tbody>
             </table>
           </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Tab 8: Super Admin Governance (vault-super-admin only) -->
+    <div id="panel-super" class="tab-panel" role="tabpanel" aria-labelledby="tab-super" hidden>
+      <details class="card accordion" open>
+        <summary>
+          <span class="summary-main">Super-Admin User Governance <span class="summary-sub">vault-super-admin · Default Org · Immediate Kill-Switch</span></span>
+        </summary>
+        <div class="accordion-body">
+          <p class="hint">Deactivating or deleting an account revokes Blocks IAM sessions, enforces an immediate backend denial across every <code>vault-*</code> Function, removes Team ACLs, and revokes active Magic Links. Global deactivate, activate, and delete actions require switching the header Workspace selector to <strong>Default Organization</strong> and MFA step-up.</p>
+          <form id="super-search-form" autocomplete="off">
+            <div class="field-grid">
+              <div>
+                <label for="super-search-input">Search users (email or name)</label>
+                <input id="super-search-input" type="text" placeholder="Filter tenant users…">
+              </div>
+              <div>
+                <label for="super-reason-input">Operator reason (audit &amp; IAM activation log)</label>
+                <input id="super-reason-input" type="text" maxlength="240" placeholder="e.g. Policy violation or restore after review">
+              </div>
+            </div>
+            <div class="actions">
+              <button id="super-refresh-btn" type="submit" class="plain small">Search / Refresh Users</button>
+            </div>
+          </form>
+          <p id="super-status" role="status" class="status-banner" data-tone="info"></p>
+          <ul id="super-users-list" class="saved-list"></ul>
         </div>
       </details>
     </div>

@@ -3,35 +3,45 @@
 // private file downloads, and MFA step-up verification execute on SELISE Blocks Functions.
 import { PROCESS_FLOW_CARDS, ROLE_CAPABILITY_ROWS } from "./features/guide-content.js";
 import {
-  createVaultFunctionsApi,
   type AuditLogItem,
   type EntrySummary,
   type KeyPairSummary,
   type MfaPurpose,
   type ShareInspectResult,
   type ShareLinkSummary,
+  type SuperUserSummary,
   type TeamDirectoryUser,
   type TeamRole,
   type VaultFileSummary,
   type VaultTeamMemberSummary,
   type VaultTeamSummary,
+  createVaultFunctionsApi,
 } from "./lib/blocks/api.js";
 import {
+  activateAccount,
   completeHostedLoginCallback,
   createTenantOrganization,
+  fetchLoginOptions,
   fetchMyOrganizations,
   fetchOrganizationPolicy,
   inviteOrgUser,
   isOidcCallbackUrl,
   isOidcConfigured,
+  isSuperAdmin,
   listAssignableOrgRoles,
   listTenantOrganizations,
+  parseAuthUrlAction,
+  recoverAccount,
+  resendActivationEmail,
+  resetAccountPassword,
   resolveCurrentSession,
   revokeOrgUserMembership,
   signOut,
+  signUpAccount,
   startHostedLogin,
   switchActiveOrganization,
   updateOrgUserRoles,
+  validateActivationCode,
   type OrganizationSummary,
   type SessionUser,
 } from "./lib/blocks/auth.js";
@@ -46,7 +56,38 @@ type StatusTone = "info" | "success" | "warning" | "error";
 const loginView = $("login-view");
 const appView = $("app-view");
 const ssoLoginBtn = $<HTMLButtonElement>("sso-login-btn");
+const authModeSignupBtn = $<HTMLButtonElement>("auth-mode-signup-btn");
+const authModeActivateBtn = $<HTMLButtonElement>("auth-mode-activate-btn");
+const authModeRecoverBtn = $<HTMLButtonElement>("auth-mode-recover-btn");
+const loginOptionsHint = $("login-options-hint");
 const loginStatus = $("login-status");
+const authSignupBox = $("auth-signup-box");
+const signupForm = $<HTMLFormElement>("signup-form");
+const signupFirstName = $<HTMLInputElement>("signup-first-name");
+const signupLastName = $<HTMLInputElement>("signup-last-name");
+const signupEmail = $<HTMLInputElement>("signup-email");
+const signupPassword = $<HTMLInputElement>("signup-password");
+const signupPasswordConfirm = $<HTMLInputElement>("signup-password-confirm");
+const signupSubmitBtn = $<HTMLButtonElement>("signup-submit-btn");
+const authActivateBox = $("auth-activate-box");
+const activateForm = $<HTMLFormElement>("activate-form");
+const activateCode = $<HTMLInputElement>("activate-code");
+const activateFirstName = $<HTMLInputElement>("activate-first-name");
+const activateLastName = $<HTMLInputElement>("activate-last-name");
+const activatePassword = $<HTMLInputElement>("activate-password");
+const activatePasswordConfirm = $<HTMLInputElement>("activate-password-confirm");
+const activateSubmitBtn = $<HTMLButtonElement>("activate-submit-btn");
+const resendActivationEmailInput = $<HTMLInputElement>("resend-activation-email");
+const resendActivationBtn = $<HTMLButtonElement>("resend-activation-btn");
+const authRecoverBox = $("auth-recover-box");
+const recoverForm = $<HTMLFormElement>("recover-form");
+const recoverEmail = $<HTMLInputElement>("recover-email");
+const recoverSubmitBtn = $<HTMLButtonElement>("recover-submit-btn");
+const resetPasswordForm = $<HTMLFormElement>("reset-password-form");
+const resetCode = $<HTMLInputElement>("reset-code");
+const resetPasswordInput = $<HTMLInputElement>("reset-password");
+const resetPasswordConfirm = $<HTMLInputElement>("reset-password-confirm");
+const resetSubmitBtn = $<HTMLButtonElement>("reset-submit-btn");
 const signedInUser = $("signed-in-user");
 const orgSwitcher = $<HTMLSelectElement>("org-switcher");
 const activeOrgPill = $("active-org-pill");
@@ -58,6 +99,8 @@ const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[role="tabp
 const keysTabCount = $("keys-tab-count");
 const storageTabCount = $("storage-tab-count");
 const teamsTabCount = $("teams-tab-count");
+const tabSuper = $<HTMLButtonElement>("tab-super");
+const superTabCount = $("super-tab-count");
 
 // Workspace Scope & Team Filters
 const vaultScopeSelect = $<HTMLSelectElement>("vault-scope-select");
@@ -230,6 +273,14 @@ const teamMembersList = $<HTMLUListElement>("team-members-list");
 // User Guide controls
 const guideFlowsContainer = $("guide-flows-container");
 const guideRolesTbody = $<HTMLTableSectionElement>("guide-roles-tbody");
+
+// Super Admin controls
+const superSearchForm = $<HTMLFormElement>("super-search-form");
+const superSearchInput = $<HTMLInputElement>("super-search-input");
+const superRefreshBtn = $<HTMLButtonElement>("super-refresh-btn");
+const superReasonInput = $<HTMLInputElement>("super-reason-input");
+const superStatus = $("super-status");
+const superUsersList = $<HTMLUListElement>("super-users-list");
 
 // MFA Step-Up Modal
 const mfaModal = document.getElementById("mfa-modal") as HTMLDialogElement;
@@ -1469,7 +1520,7 @@ function renderOrgDirectoryUsers(users: TeamDirectoryUser[], orgId: string): voi
   if (users.length === 0) {
     const li = document.createElement("li");
     li.className = "saved-empty";
-    li.textContent = "User directory unavailable for your current role (assign vault-org-admin to invite or manage org members).";
+    li.textContent = "Org-wide user directory is restricted to vault-org-admin; personal & team vaults remain active for your role.";
     orgUsersList.appendChild(li);
     return;
   }
@@ -1614,6 +1665,7 @@ async function handleSwitchOrganization(organizationId: string): Promise<void> {
       refreshEntries(),
       refreshShares(),
       refreshAudit(),
+      refreshSuperUsers(),
     ]);
     setStatus(orgsStatus, `Switched active workspace to "${organizationId}".`, "success");
   } catch (err) {
@@ -1825,6 +1877,292 @@ function renderUserGuide(): void {
     guideRolesTbody.appendChild(tr);
   }
 }
+
+async function refreshSuperUsers(preserveStatus = false): Promise<void> {
+  const allowed = isSuperAdmin(currentSession);
+  tabSuper.hidden = !allowed;
+  if (!allowed) {
+    superUsersList.replaceChildren();
+    superTabCount.textContent = "0";
+    if (document.getElementById("tab-super")?.getAttribute("aria-selected") === "true") {
+      activateTab("tab-crypto");
+    }
+    return;
+  }
+  if (!preserveStatus) setStatus(superStatus, "Loading tenant user directory…", "info");
+  try {
+    const res = await api.listSuperUsers(superSearchInput.value.trim());
+    superTabCount.textContent = String(res.users.length);
+    renderSuperUsers(res.users);
+    if (!preserveStatus) setStatus(superStatus, `Loaded ${res.users.length} user record(s).`, "info");
+  } catch (err) {
+    setStatus(superStatus, err instanceof Error ? err.message : "Could not load users.", "error");
+  }
+}
+
+function renderSuperUsers(users: SuperUserSummary[]): void {
+  superUsersList.replaceChildren();
+  if (users.length === 0) {
+    const li = document.createElement("li");
+    li.className = "saved-empty";
+    li.textContent = "No matching user accounts found.";
+    superUsersList.appendChild(li);
+    return;
+  }
+  for (const u of users) {
+    const li = document.createElement("li");
+    li.className = "saved-item";
+    const meta = document.createElement("div");
+    meta.className = "saved-meta";
+    const title = document.createElement("span");
+    title.className = "saved-label";
+    title.textContent = `${u.displayName || u.email || u.userId} `;
+    const statePill = document.createElement("span");
+    statePill.className = "mini-pill";
+    statePill.dataset.tone = u.active ? "ok" : "warn";
+    statePill.textContent = u.blockStatus === "deleted" ? "Deleted" : u.active ? "Active" : "Inactive";
+    title.appendChild(statePill);
+
+    const sub = document.createElement("time");
+    sub.className = "saved-date";
+    sub.textContent = `${u.email || u.userId} · Roles: ${u.roles.join(", ") || "none"} · Orgs: ${u.organizations.join(", ") || "none"}${u.blockReason ? ` · Note: ${u.blockReason}` : ""}`;
+    meta.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-actions";
+    const isSelf = u.userId === currentSession?.userId;
+
+    if (u.blockStatus !== "deleted" && !isSelf) {
+      if (u.active) {
+        const deactBtn = document.createElement("button");
+        deactBtn.type = "button";
+        deactBtn.className = "plain small";
+        deactBtn.textContent = "Deactivate";
+        deactBtn.onclick = async () => {
+          if (!window.confirm(`Deactivate ${u.email || u.userId} across all organizations immediately?`)) return;
+          try {
+            const stepUpToken = await requestMfaStepUp(
+              "super_user_admin",
+              u.userId,
+              `Verify MFA to deactivate ${u.email || u.userId}`
+            );
+            if (stepUpToken === null) return;
+            await api.deactivateSuperUser({
+              userId: u.userId,
+              reason: superReasonInput.value.trim() || "Deactivated by Super Admin",
+              stepUpToken: stepUpToken || undefined,
+            });
+            setStatus(superStatus, `Deactivated ${u.email || u.userId}.`, "warning");
+            await Promise.all([refreshSuperUsers(true), refreshAudit()]);
+          } catch (err) {
+            setStatus(superStatus, err instanceof Error ? err.message : "Could not deactivate user.", "error");
+          }
+        };
+        actions.appendChild(deactBtn);
+      } else {
+        const actBtn = document.createElement("button");
+        actBtn.type = "button";
+        actBtn.className = "plain small";
+        actBtn.textContent = "Activate";
+        actBtn.onclick = async () => {
+          const reason = superReasonInput.value.trim() || "Reactivated by Super Admin";
+          if (!window.confirm(`Reactivate ${u.email || u.userId} with reason "${reason}"?`)) return;
+          try {
+            const stepUpToken = await requestMfaStepUp(
+              "super_user_admin",
+              u.userId,
+              `Verify MFA to reactivate ${u.email || u.userId}`
+            );
+            if (stepUpToken === null) return;
+            await api.activateSuperUser({
+              userId: u.userId,
+              reason,
+              stepUpToken: stepUpToken || undefined,
+            });
+            setStatus(superStatus, `Reactivated ${u.email || u.userId}.`, "success");
+            await Promise.all([refreshSuperUsers(true), refreshAudit()]);
+          } catch (err) {
+            setStatus(superStatus, err instanceof Error ? err.message : "Could not activate user.", "error");
+          }
+        };
+        actions.appendChild(actBtn);
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "danger small";
+      delBtn.textContent = "Delete / Offboard";
+      delBtn.onclick = async () => {
+        if (
+          !window.confirm(
+            `Permanently remove & offboard ${u.email || u.userId}? This revokes all sessions, org memberships, team ACLs, shares, and personal key envelopes.`
+          )
+        ) {
+          return;
+        }
+        try {
+          const stepUpToken = await requestMfaStepUp(
+            "super_user_admin",
+            u.userId,
+            `Verify MFA to permanently offboard ${u.email || u.userId}`
+          );
+          if (stepUpToken === null) return;
+          const res = await api.deleteSuperUser({
+            userId: u.userId,
+            reason: superReasonInput.value.trim() || "Removed and offboarded by Super Admin",
+            stepUpToken: stepUpToken || undefined,
+          });
+          setStatus(
+            superStatus,
+            `Offboarded ${u.email || u.userId} (teams cleaned: ${res.cleanedTeams}, shares revoked: ${res.revokedShares}, envelopes purged: ${res.purgedKeyEnvelopes}).`,
+            "warning"
+          );
+          await Promise.all([refreshSuperUsers(true), refreshTeams(true), refreshAudit()]);
+        } catch (err) {
+          setStatus(superStatus, err instanceof Error ? err.message : "Could not delete user.", "error");
+        }
+      };
+      actions.appendChild(delBtn);
+    }
+
+    li.append(meta, actions);
+    superUsersList.appendChild(li);
+  }
+}
+
+function toggleAuthBox(mode: "signup" | "activate" | "recover" | null): void {
+  authSignupBox.hidden = mode !== "signup";
+  authActivateBox.hidden = mode !== "activate";
+  authRecoverBox.hidden = mode !== "recover";
+}
+
+authModeSignupBtn.onclick = () => toggleAuthBox(authSignupBox.hidden ? "signup" : null);
+authModeActivateBtn.onclick = () => toggleAuthBox(authActivateBox.hidden ? "activate" : null);
+authModeRecoverBtn.onclick = () => toggleAuthBox(authRecoverBox.hidden ? "recover" : null);
+
+signupForm.onsubmit = async (e) => {
+  e.preventDefault();
+  if (signupPassword.value !== signupPasswordConfirm.value) {
+    setStatus(loginStatus, "Passwords do not match.", "error");
+    return;
+  }
+  signupSubmitBtn.disabled = true;
+  setStatus(loginStatus, "Creating your Mr. Vault account…", "info");
+  try {
+    await signUpAccount({
+      email: signupEmail.value.trim(),
+      password: signupPassword.value,
+      firstName: signupFirstName.value.trim(),
+      lastName: signupLastName.value.trim(),
+    });
+    const createdEmail = signupEmail.value.trim();
+    signupForm.reset();
+    resendActivationEmailInput.value = createdEmail;
+    toggleAuthBox("activate");
+    setStatus(
+      loginStatus,
+      `Account created for ${createdEmail}. Check your email to activate your account, then sign in with SSO.`,
+      "success"
+    );
+  } catch (err) {
+    setStatus(loginStatus, err instanceof Error ? err.message : "Sign-up failed.", "error");
+  } finally {
+    signupSubmitBtn.disabled = false;
+  }
+};
+
+activateForm.onsubmit = async (e) => {
+  e.preventDefault();
+  if (activatePassword.value !== activatePasswordConfirm.value) {
+    setStatus(loginStatus, "Passwords do not match.", "error");
+    return;
+  }
+  activateSubmitBtn.disabled = true;
+  setStatus(loginStatus, "Validating activation code…", "info");
+  try {
+    const code = activateCode.value.trim();
+    const validRes = await validateActivationCode(code);
+    if (validRes.valid === false || validRes.isValid === false) {
+      throw new Error("Activation link/code is invalid or expired. Request a new activation email below.");
+    }
+    await activateAccount({
+      code,
+      password: activatePassword.value,
+      firstName: activateFirstName.value.trim() || undefined,
+      lastName: activateLastName.value.trim() || undefined,
+    });
+    activateForm.reset();
+    toggleAuthBox(null);
+    window.history.replaceState({}, document.title, "/");
+    setStatus(loginStatus, "Account activated! Click Sign in with SELISE Blocks SSO to continue.", "success");
+  } catch (err) {
+    setStatus(loginStatus, err instanceof Error ? err.message : "Activation failed.", "error");
+  } finally {
+    activateSubmitBtn.disabled = false;
+  }
+};
+
+resendActivationBtn.onclick = async () => {
+  const email = resendActivationEmailInput.value.trim();
+  if (!email) {
+    setStatus(loginStatus, "Enter your email address to resend the activation link.", "warning");
+    return;
+  }
+  resendActivationBtn.disabled = true;
+  try {
+    await resendActivationEmail(email);
+    setStatus(loginStatus, `Sent a fresh activation email to ${email}.`, "success");
+  } catch (err) {
+    setStatus(loginStatus, err instanceof Error ? err.message : "Could not resend activation email.", "error");
+  } finally {
+    resendActivationBtn.disabled = false;
+  }
+};
+
+recoverForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const email = recoverEmail.value.trim();
+  if (!email) return;
+  recoverSubmitBtn.disabled = true;
+  setStatus(loginStatus, `Sending password recovery email to ${email}…`, "info");
+  try {
+    await recoverAccount(email);
+    setStatus(loginStatus, `If ${email} is registered, a password reset link/code has been emailed.`, "success");
+  } catch (err) {
+    setStatus(loginStatus, err instanceof Error ? err.message : "Recovery request failed.", "error");
+  } finally {
+    recoverSubmitBtn.disabled = false;
+  }
+};
+
+resetPasswordForm.onsubmit = async (e) => {
+  e.preventDefault();
+  if (resetPasswordInput.value !== resetPasswordConfirm.value) {
+    setStatus(loginStatus, "New passwords do not match.", "error");
+    return;
+  }
+  resetSubmitBtn.disabled = true;
+  setStatus(loginStatus, "Updating password…", "info");
+  try {
+    await resetAccountPassword({
+      code: resetCode.value.trim(),
+      password: resetPasswordInput.value,
+    });
+    resetPasswordForm.reset();
+    toggleAuthBox(null);
+    window.history.replaceState({}, document.title, "/");
+    setStatus(loginStatus, "Password updated. Sign in with SELISE Blocks SSO.", "success");
+  } catch (err) {
+    setStatus(loginStatus, err instanceof Error ? err.message : "Password reset failed.", "error");
+  } finally {
+    resetSubmitBtn.disabled = false;
+  }
+};
+
+superSearchForm.onsubmit = (e) => {
+  e.preventDefault();
+  void refreshSuperUsers();
+};
 
 // Event bindings
 ssoLoginBtn.onclick = async () => {
@@ -2090,11 +2428,20 @@ orgCreateForm.onsubmit = async (e) => {
   orgCreateBtn.disabled = true;
   setStatus(orgsStatus, `Creating organization "${name}"…`, "info");
   try {
-    await createTenantOrganization({ name, description: orgDescInput.value.trim() || undefined });
+    const created = await createTenantOrganization({ name, description: orgDescInput.value.trim() || undefined });
+    const createdObj = (created.data && typeof created.data === "object" ? created.data : created) as Record<string, unknown>;
+    const createdOrgId = String(createdObj.itemId || createdObj.organizationId || createdObj.id || "").trim();
     orgNameInput.value = "";
     orgDescInput.value = "";
-    setStatus(orgsStatus, `Organization "${name}" created. Assign members below or via SELISE Blocks Portal.`, "success");
+    setStatus(
+      orgsStatus,
+      `Organization "${name}" created. Refreshing workspaces…`,
+      "success"
+    );
     await refreshOrgsAndUsers();
+    if (createdOrgId && window.confirm(`Switch active workspace into your newly created organization "${name}" now?`)) {
+      await handleSwitchOrganization(createdOrgId);
+    }
   } catch (err) {
     setStatus(
       orgsStatus,
@@ -2337,6 +2684,26 @@ async function bootstrap(): Promise<void> {
     loginView.hidden = false;
     appView.hidden = true;
     ssoLoginBtn.disabled = false;
+    const urlAction = parseAuthUrlAction();
+    if (urlAction.mode === "activate") {
+      toggleAuthBox("activate");
+      if (urlAction.code) activateCode.value = urlAction.code;
+      setStatus(loginStatus, "Complete account activation below.", "info");
+    } else if (urlAction.mode === "reset-password") {
+      toggleAuthBox("recover");
+      if (urlAction.code) resetCode.value = urlAction.code;
+      setStatus(loginStatus, "Set your new password below.", "info");
+    }
+    void fetchLoginOptions().then((opts) => {
+      if (opts.length > 0) {
+        const labels = opts
+          .map((o) => String(o.name || o.provider || o.type || "").trim())
+          .filter(Boolean);
+        loginOptionsHint.textContent = labels.length
+          ? `Available Blocks auth methods: ${[...new Set(labels)].join(", ")}`
+          : "Self sign-up and CAPTCHA-protected hosted login enabled.";
+      }
+    });
     if (cameFromCallback) {
       const reason = callbackGotBearerToken
         ? "IAM returned a token, but loading your user profile failed."
@@ -2358,6 +2725,7 @@ async function bootstrap(): Promise<void> {
 
   currentSession = session;
   signedInUser.textContent = session.displayName;
+  tabSuper.hidden = !isSuperAdmin(session);
   loginView.hidden = true;
   appView.hidden = false;
   renderUserGuide();
@@ -2373,7 +2741,8 @@ async function bootstrap(): Promise<void> {
     if (wokeNoticeShown) setStatus(statusEl, "");
   } catch (err) {
     mfaStepUpEnabled = true;
-    setStatus(statusEl, err instanceof Error ? `Backend notice: ${err.message}` : "Could not check MFA status.", "warning");
+    const msg = err instanceof Error ? err.message : "Could not check MFA status.";
+    setStatus(statusEl, `Backend notice: ${msg}`, "warning");
   }
   const scheduleIdleClear = () => {
     if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
@@ -2397,6 +2766,7 @@ async function bootstrap(): Promise<void> {
     refreshEntries(),
     refreshShares(),
     refreshAudit(),
+    refreshSuperUsers(),
   ]);
 
   const queuedShareToken = sessionStorage.getItem(PENDING_SHARE_STORAGE_KEY);

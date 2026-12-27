@@ -322,7 +322,7 @@ export function createInMemoryPlatformState(overrides = {}) {
             users: {
               async exists(email) {
                 const target = iamUsers.find((u) => String(u.email || "").toLowerCase() === String(email || "").toLowerCase());
-                return { userId: target?.itemId || null, organizationIds: target ? ["default"] : [] };
+                return { userId: target?.itemId || null, organizationIds: target ? Object.keys(target.roles || { default: [] }) : [] };
               },
               async get(id) {
                 const target = iamUsers.find((u) => u.itemId === id);
@@ -335,6 +335,36 @@ export function createInMemoryPlatformState(overrides = {}) {
                   ? iamUsers.filter((u) => u.email.toLowerCase().includes(q) || (u.displayName || "").toLowerCase().includes(q))
                   : iamUsers;
                 return { totalCount: list.length, data: structuredClone(list) };
+              },
+              async deactivate(req = {}) {
+                if ((caller?.organizationId || "default") !== "default") {
+                  throw new Error("default_organization_required");
+                }
+                const target = iamUsers.find((u) => u.itemId === req.userId);
+                if (!target) throw new Error("User not found");
+                target.active = false;
+                target.accountState = "Inactive";
+                return { isSuccess: true };
+              },
+              async activate(req = {}) {
+                if ((caller?.organizationId || "default") !== "default") {
+                  throw new Error("default_organization_required");
+                }
+                if (!req.reason || !String(req.reason).trim()) {
+                  throw new Error("reason_required");
+                }
+                const target = iamUsers.find((u) => u.itemId === req.userId);
+                if (!target) throw new Error("User not found");
+                target.active = true;
+                target.accountState = "Active";
+                return { isSuccess: true };
+              },
+              async revokeAccess(req = {}) {
+                const target = iamUsers.find((u) => u.itemId === req.userId);
+                if (target && target.roles && typeof target.roles === "object") {
+                  delete target.roles[req.organizationId || "default"];
+                }
+                return { isSuccess: true };
               },
             },
           },

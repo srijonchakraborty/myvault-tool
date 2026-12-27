@@ -1,9 +1,9 @@
 import { writeAuditEvent } from "@lib/audit";
-import { requireUser } from "@lib/auth";
+import { requireActiveUser } from "@lib/auth";
 import { SALT_LENGTH, generateSalt } from "@lib/crypto";
 
 export default async function (_input: Record<string, unknown>, ctx: FnContext) {
-  const user = requireUser(ctx);
+  const user = await requireActiveUser(ctx);
   const rateCount = await ctx.cache.increment(`salt:gen:${user.userId}`, 1, 60);
   if (rateCount > 30) {
     ctx.throwError(429, "VAULT_SALT_RATE_LIMITED", "Too many salt generation requests. Wait a minute.");

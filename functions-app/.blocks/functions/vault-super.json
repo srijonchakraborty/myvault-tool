@@ -1,0 +1,15 @@
+{
+  "name": "Vault Super Admin Governance",
+  "visibility": "signed-in",
+  "triggers": ["http"],
+  "routes": [
+    { "method": "POST", "path": "/vault/super" },
+    { "method": "POST", "path": "/vault/super/users/list" },
+    { "method": "POST", "path": "/vault/super/users/deactivate" },
+    { "method": "POST", "path": "/vault/super/users/activate" },
+    { "method": "POST", "path": "/vault/super/users/delete" }
+  ],
+  "rateLimitPerMinute": 20,
+  "bodyLimitBytes": 131072,
+  "tags": ["vault", "super-admin", "iam", "governance"]
+}
