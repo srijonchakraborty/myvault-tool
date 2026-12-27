@@ -617,7 +617,12 @@ test("Mr. Vault Orgs, Teams & User Guide E2E: org switcher, team collaboration, 
   await page.click("#tab-teams");
   await expect(page.locator("#teams-list")).toContainText("No Team Vaults yet");
 
-  // Open User Guide tab and verify Process Flows & Role Matrix render
+  // Open User Guide tab and verify left sidebar layout, Process Flows & Role Matrix render
+  await expect(page.locator("nav.side-nav")).toHaveAttribute("aria-orientation", "vertical");
+  const navBox = await page.locator("nav.side-nav").boundingBox();
+  const contentBox = await page.locator(".app-content").boundingBox();
+  expect(navBox && contentBox && navBox.x + navBox.width <= contentBox.x).toBe(true);
+  await expect(page.locator("#tab-guide")).toBeVisible();
   await page.click("#tab-guide");
   await expect(page.locator("#guide-flows-container")).toContainText("1. Self Sign-Up, CAPTCHA Sign-In & Multi-Org Switching");
   await expect(page.locator("#guide-flows-container")).toContainText("6. Email Magic-Link Sharing Flow");

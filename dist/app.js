@@ -2270,8 +2270,11 @@ function isTransientNetworkError(err) {
   return /networkerror|failed to fetch|load failed|network request failed/i.test(err.message);
 }
 async function callFn(target, body, options = {}) {
-  const maxAttempts = 5;
-  const backoffMs = [1500, 2500, 4e3, 6e3];
+  const backoffMs = [1500, 2500, 4e3, 5e3, 6e3, 8e3, 8e3, 8e3, 1e4, 1e4];
+  const maxAttempts = backoffMs.length + 1;
+  const maxWakeWindowMs = 9e4;
+  const startedAt = Date.now();
+  let retried = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await functionsClient.logic.functions.call(target, {
@@ -2279,25 +2282,28 @@ async function callFn(target, body, options = {}) {
         body
       });
     } catch (err) {
+      const withinBudget = attempt < maxAttempts && Date.now() - startedAt < maxWakeWindowMs;
       if (err instanceof BlocksFunctionError) {
         if (err.code === "MFA_STEP_UP_REQUIRED") {
           throw new MfaRequiredError(err.message);
         }
         const canRetryFn = err.code === "FN_WAKING" || options.retryNetwork && err.retryable && err.status !== 429;
-        if (canRetryFn && attempt < maxAttempts) {
-          options.onWaking?.(`Waking Vault backend\u2026 retry ${attempt}/${maxAttempts - 1}.`);
-          const delayMs = Math.max(backoffMs[attempt - 1] ?? 4e3, (err.retryAfterSeconds ?? 0) * 1e3);
+        if (canRetryFn && withinBudget) {
+          retried = true;
+          options.onWaking?.(`Waking Vault backend (free-plan cold start can take ~50s)\u2026 retry ${attempt}/${maxAttempts - 1}.`);
+          const delayMs = Math.max(backoffMs[attempt - 1] ?? 6e3, (err.retryAfterSeconds ?? 0) * 1e3);
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
-      } else if (options.retryNetwork && isTransientNetworkError(err) && attempt < maxAttempts) {
-        options.onWaking?.(`Connecting to Vault backend (waking from idle)\u2026 retry ${attempt}/${maxAttempts - 1}.`);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 4e3));
+      } else if (options.retryNetwork && isTransientNetworkError(err) && withinBudget) {
+        retried = true;
+        options.onWaking?.(`Connecting to Vault backend (waking from idle, ~50s typical)\u2026 retry ${attempt}/${maxAttempts - 1}.`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 6e3));
         continue;
       }
       if (isTransientNetworkError(err)) {
         throw new Error(
-          "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com."
+          retried ? "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com." : "Could not reach the Vault backend (os.seliseblocks.com). This action was not automatically retried to avoid duplicate changes; wait a moment if the Function pod is waking up and try again."
         );
       }
       throw err;
@@ -3101,13 +3107,15 @@ function activateTab(tabId, focus = false) {
 for (const btn of tabButtons) {
   btn.onclick = () => activateTab(btn.id);
   btn.onkeydown = (e) => {
-    const idx = tabButtons.indexOf(btn);
-    if (e.key === "ArrowRight") {
+    const visibleTabs = tabButtons.filter((b) => !b.hidden);
+    const idx = visibleTabs.indexOf(btn);
+    if (idx < 0 || visibleTabs.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
       e.preventDefault();
-      activateTab(tabButtons[(idx + 1) % tabButtons.length].id, true);
-    } else if (e.key === "ArrowLeft") {
+      activateTab(visibleTabs[(idx + 1) % visibleTabs.length].id, true);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
       e.preventDefault();
-      activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length].id, true);
+      activateTab(visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length].id, true);
     }
   };
 }

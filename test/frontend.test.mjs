@@ -182,6 +182,44 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
 
       await assert.rejects(() => api.getEntry("entry-1", ""), (err) => err instanceof apiMod.MfaRequiredError);
       assert.deepEqual(await api.listShares(), { items: [] });
+
+      // Non-idempotent write call must NOT retry on TypeError and must report an accurate non-retry error.
+      let writeAttempts = 0;
+      const prevHandler = mockFetchHandler;
+      mockFetchHandler = async () => {
+        writeAttempts++;
+        throw new TypeError("Failed to fetch");
+      };
+      try {
+        await assert.rejects(
+          () => api.deleteEntry("entry-1"),
+          /not automatically retried to avoid duplicate changes/
+        );
+        assert.equal(writeAttempts, 1);
+      } finally {
+        mockFetchHandler = prevHandler;
+      }
+
+      // Read-only call must tolerate >5 transient cold-start drops (older 14s/5-attempt budget failed at 5).
+      let readAttempts = 0;
+      const realSetTimeout = globalThis.setTimeout;
+      globalThis.setTimeout = (fn) => realSetTimeout(fn, 0);
+      mockFetchHandler = async () => {
+        readAttempts++;
+        if (readAttempts <= 6) throw new TypeError("Failed to fetch");
+        return new Response(JSON.stringify({ userId: "u-woke", stepUpEnabled: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      try {
+        const woke = await api.mfaStatus();
+        assert.equal(woke.userId, "u-woke");
+        assert.equal(readAttempts, 7);
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+        mockFetchHandler = prevHandler;
+      }
     } finally {
       mockFetchHandler = null;
       client.clearInMemoryTokens();

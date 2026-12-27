@@ -423,13 +423,15 @@ function activateTab(tabId: string, focus = false): void {
 for (const btn of tabButtons) {
   btn.onclick = () => activateTab(btn.id);
   btn.onkeydown = (e) => {
-    const idx = tabButtons.indexOf(btn);
-    if (e.key === "ArrowRight") {
+    const visibleTabs = tabButtons.filter((b) => !b.hidden);
+    const idx = visibleTabs.indexOf(btn);
+    if (idx < 0 || visibleTabs.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
       e.preventDefault();
-      activateTab(tabButtons[(idx + 1) % tabButtons.length].id, true);
-    } else if (e.key === "ArrowLeft") {
+      activateTab(visibleTabs[(idx + 1) % visibleTabs.length].id, true);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
       e.preventDefault();
-      activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length].id, true);
+      activateTab(visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length].id, true);
     }
   };
 }

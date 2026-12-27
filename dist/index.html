@@ -157,17 +157,19 @@
       </div>
     </header>
 
-    <nav class="tabs" role="tablist" aria-label="Mr. Vault sections">
-      <button id="tab-crypto" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-crypto">Encrypt / Decrypt</button>
-      <button id="tab-keys" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-keys" tabindex="-1">Keys <span id="keys-tab-count" class="tab-count">0</span></button>
-      <button id="tab-storage" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Saved &amp; Files <span id="storage-tab-count" class="tab-count">0</span></button>
-      <button id="tab-teams" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-teams" tabindex="-1">Orgs &amp; Teams <span id="teams-tab-count" class="tab-count">0</span></button>
-      <button id="tab-mfa" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-mfa" tabindex="-1">MFA &amp; Security</button>
-      <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1">Audit</button>
-      <button id="tab-guide" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1">User Guide</button>
-      <button id="tab-super" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-super" tabindex="-1" hidden>Super Admin <span id="super-tab-count" class="tab-count">0</span></button>
-    </nav>
+    <div class="app-shell">
+      <nav class="tabs side-nav" role="tablist" aria-orientation="vertical" aria-label="Mr. Vault sections">
+        <button id="tab-crypto" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-crypto">Encrypt / Decrypt</button>
+        <button id="tab-keys" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-keys" tabindex="-1">Keys <span id="keys-tab-count" class="tab-count">0</span></button>
+        <button id="tab-storage" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-storage" tabindex="-1">Saved &amp; Files <span id="storage-tab-count" class="tab-count">0</span></button>
+        <button id="tab-teams" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-teams" tabindex="-1">Orgs &amp; Teams <span id="teams-tab-count" class="tab-count">0</span></button>
+        <button id="tab-mfa" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-mfa" tabindex="-1">MFA &amp; Security</button>
+        <button id="tab-audit" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-audit" tabindex="-1">Audit</button>
+        <button id="tab-guide" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1">User Guide</button>
+        <button id="tab-super" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-super" tabindex="-1" hidden>Super Admin <span id="super-tab-count" class="tab-count">0</span></button>
+      </nav>
 
+      <div class="app-content">
     <!-- Tab 1: Encrypt / Decrypt -->
     <div id="panel-crypto" class="tab-panel" role="tabpanel" aria-labelledby="tab-crypto">
       <details class="card accordion" open>
@@ -697,6 +699,8 @@
           <ul id="super-users-list" class="saved-list"></ul>
         </div>
       </details>
+    </div>
+      </div>
     </div>
   </div>
 </main>

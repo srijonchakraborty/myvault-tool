@@ -242,8 +242,13 @@ async function callFn<T>(
   body: Record<string, unknown>,
   options: CallFnOptions = {}
 ): Promise<T> {
-  const maxAttempts = 5;
-  const backoffMs = [1500, 2500, 4000, 6000];
+  // Free-plan Function pods take ~50s between `runtime ready` and first HTTP routing after idle sleep.
+  const backoffMs = [1500, 2500, 4000, 5000, 6000, 8000, 8000, 8000, 10000, 10000];
+  const maxAttempts = backoffMs.length + 1;
+  const maxWakeWindowMs = 90_000;
+  const startedAt = Date.now();
+  let retried = false;
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await functionsClient.logic.functions.call<T>(target, {
@@ -251,25 +256,30 @@ async function callFn<T>(
         body,
       });
     } catch (err) {
+      const withinBudget = attempt < maxAttempts && Date.now() - startedAt < maxWakeWindowMs;
       if (err instanceof BlocksFunctionError) {
         if (err.code === "MFA_STEP_UP_REQUIRED") {
           throw new MfaRequiredError(err.message);
         }
         const canRetryFn = err.code === "FN_WAKING" || (options.retryNetwork && err.retryable && err.status !== 429);
-        if (canRetryFn && attempt < maxAttempts) {
-          options.onWaking?.(`Waking Vault backend… retry ${attempt}/${maxAttempts - 1}.`);
-          const delayMs = Math.max(backoffMs[attempt - 1] ?? 4000, (err.retryAfterSeconds ?? 0) * 1000);
+        if (canRetryFn && withinBudget) {
+          retried = true;
+          options.onWaking?.(`Waking Vault backend (free-plan cold start can take ~50s)… retry ${attempt}/${maxAttempts - 1}.`);
+          const delayMs = Math.max(backoffMs[attempt - 1] ?? 6000, (err.retryAfterSeconds ?? 0) * 1000);
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
-      } else if (options.retryNetwork && isTransientNetworkError(err) && attempt < maxAttempts) {
-        options.onWaking?.(`Connecting to Vault backend (waking from idle)… retry ${attempt}/${maxAttempts - 1}.`);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 4000));
+      } else if (options.retryNetwork && isTransientNetworkError(err) && withinBudget) {
+        retried = true;
+        options.onWaking?.(`Connecting to Vault backend (waking from idle, ~50s typical)… retry ${attempt}/${maxAttempts - 1}.`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 6000));
         continue;
       }
       if (isTransientNetworkError(err)) {
         throw new Error(
-          "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com."
+          retried
+            ? "Could not reach the Vault backend (os.seliseblocks.com) after retrying. The Function pod may still be waking up, or a network/firewall/browser extension may be blocking os.seliseblocks.com."
+            : "Could not reach the Vault backend (os.seliseblocks.com). This action was not automatically retried to avoid duplicate changes; wait a moment if the Function pod is waking up and try again."
         );
       }
       throw err;
