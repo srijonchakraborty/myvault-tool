@@ -34,6 +34,12 @@ export interface OrganizationPolicySummary {
   isOrgNameUniquenessEnabled: boolean;
 }
 
+export interface CaptchaUiConfig {
+  provider: string;
+  key: string;
+  generator: string;
+}
+
 export function isOidcCallbackUrl(): boolean {
   const params = new URLSearchParams(window.location.search);
   const onCallbackPath = window.location.pathname.endsWith(blocksConfig.redirectPath);
@@ -369,10 +375,44 @@ export function parseAuthUrlAction(): { mode: "activate" | "reset-password" | nu
   return { mode: null, code };
 }
 
+export async function fetchCaptchaConfig(): Promise<CaptchaUiConfig | null> {
+  try {
+    const res = (await blocksClient.auth.idp.uiConfig()) as Record<string, unknown>;
+    const raw = res?.captcha;
+    if (!raw || typeof raw !== "object") return null;
+    const rec = raw as Record<string, unknown>;
+    const provider = String(rec.provider ?? "").trim().toLowerCase();
+    const key = String(rec.key ?? "").trim();
+    const generator = String(rec.generator ?? "").trim();
+    if (!provider) return null;
+    return { provider, key, generator };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchLoginOptions(): Promise<Array<Record<string, unknown>>> {
   try {
-    const res = await blocksClient.auth.loginOptions();
-    return Array.isArray(res) ? (res as Array<Record<string, unknown>>) : [];
+    const res: unknown = await blocksClient.auth.loginOptions();
+    if (Array.isArray(res)) return res as Array<Record<string, unknown>>;
+    if (res && typeof res === "object") {
+      const rec = res as Record<string, unknown>;
+      const signIn = rec.signIn && typeof rec.signIn === "object"
+        ? (rec.signIn as Record<string, unknown>)
+        : {};
+      const oidc = signIn.oidc && typeof signIn.oidc === "object"
+        ? (signIn.oidc as Record<string, unknown>)
+        : {};
+      const embedded = signIn.embedded && typeof signIn.embedded === "object"
+        ? (signIn.embedded as Record<string, unknown>)
+        : {};
+      const items: Array<Record<string, unknown>> = [];
+      if (oidc.password) items.push({ name: "Blocks SSO", provider: "oidc" });
+      if (oidc.social || embedded.social) items.push({ name: "Social SSO", provider: "social" });
+      if (embedded.password) items.push({ name: "Email & Password", provider: "password" });
+      return items;
+    }
+    return [];
   } catch {
     return [];
   }
@@ -384,7 +424,9 @@ export async function signUpAccount(params: {
   firstName: string;
   lastName: string;
   phoneNumber?: string;
+  captchaCode?: string;
 }): Promise<Record<string, unknown>> {
+  const captchaCode = params.captchaCode?.trim() || undefined;
   return (await blocksClient.auth.signup({
     email: params.email,
     userName: params.email,
@@ -392,6 +434,7 @@ export async function signUpAccount(params: {
     lastName: params.lastName,
     password: params.password,
     phoneNumber: params.phoneNumber || undefined,
+    captchaCode,
   })) as Record<string, unknown>;
 }
 

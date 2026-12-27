@@ -2695,22 +2695,51 @@ function parseAuthUrlAction() {
   }
   return { mode: null, code };
 }
+async function fetchCaptchaConfig() {
+  try {
+    const res = await blocksClient.auth.idp.uiConfig();
+    const raw = res?.captcha;
+    if (!raw || typeof raw !== "object") return null;
+    const rec = raw;
+    const provider = String(rec.provider ?? "").trim().toLowerCase();
+    const key = String(rec.key ?? "").trim();
+    const generator = String(rec.generator ?? "").trim();
+    if (!provider) return null;
+    return { provider, key, generator };
+  } catch {
+    return null;
+  }
+}
 async function fetchLoginOptions() {
   try {
     const res = await blocksClient.auth.loginOptions();
-    return Array.isArray(res) ? res : [];
+    if (Array.isArray(res)) return res;
+    if (res && typeof res === "object") {
+      const rec = res;
+      const signIn = rec.signIn && typeof rec.signIn === "object" ? rec.signIn : {};
+      const oidc = signIn.oidc && typeof signIn.oidc === "object" ? signIn.oidc : {};
+      const embedded = signIn.embedded && typeof signIn.embedded === "object" ? signIn.embedded : {};
+      const items = [];
+      if (oidc.password) items.push({ name: "Blocks SSO", provider: "oidc" });
+      if (oidc.social || embedded.social) items.push({ name: "Social SSO", provider: "social" });
+      if (embedded.password) items.push({ name: "Email & Password", provider: "password" });
+      return items;
+    }
+    return [];
   } catch {
     return [];
   }
 }
 async function signUpAccount(params) {
+  const captchaCode = params.captchaCode?.trim() || void 0;
   return await blocksClient.auth.signup({
     email: params.email,
     userName: params.email,
     firstName: params.firstName,
     lastName: params.lastName,
     password: params.password,
-    phoneNumber: params.phoneNumber || void 0
+    phoneNumber: params.phoneNumber || void 0,
+    captchaCode
   });
 }
 async function validateActivationCode(code) {
@@ -2764,6 +2793,8 @@ var signupLastName = $("signup-last-name");
 var signupEmail = $("signup-email");
 var signupPassword = $("signup-password");
 var signupPasswordConfirm = $("signup-password-confirm");
+var signupCaptchaWidget = $("signup-captcha-widget");
+var signupCaptchaHint = $("signup-captcha-hint");
 var signupSubmitBtn = $("signup-submit-btn");
 var authActivateBox = $("auth-activate-box");
 var activateForm = $("activate-form");
@@ -4547,10 +4578,125 @@ function renderSuperUsers(users) {
     superUsersList.appendChild(li);
   }
 }
+var HCAPTCHA_SCRIPT_URL = "https://js.hcaptcha.com/1/api.js?render=explicit";
+var hcaptchaScriptPromise = null;
+var signupCaptchaConfig = null;
+var signupCaptchaWidgetId = null;
+var signupCaptchaToken = "";
+var signupCaptchaRequired = false;
+var signupCaptchaSetupPromise = null;
+function getHCaptchaApi() {
+  const api2 = window.hcaptcha;
+  return api2 && typeof api2.render === "function" ? api2 : null;
+}
+function loadHCaptchaScript() {
+  if (getHCaptchaApi()) return Promise.resolve();
+  if (hcaptchaScriptPromise) return hcaptchaScriptPromise;
+  hcaptchaScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${HCAPTCHA_SCRIPT_URL}"]`);
+    if (existing) {
+      if (getHCaptchaApi()) {
+        resolve();
+        return;
+      }
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => {
+        hcaptchaScriptPromise = null;
+        reject(new Error("Could not load hCaptcha script."));
+      }, { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = HCAPTCHA_SCRIPT_URL;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      hcaptchaScriptPromise = null;
+      reject(new Error("Could not load hCaptcha script. Check network or content blockers."));
+    };
+    document.head.appendChild(script);
+  });
+  return hcaptchaScriptPromise;
+}
+function resetSignupCaptcha() {
+  signupCaptchaToken = "";
+  const api2 = getHCaptchaApi();
+  if (api2 && signupCaptchaWidgetId !== null) {
+    try {
+      api2.reset(signupCaptchaWidgetId);
+    } catch {
+    }
+  }
+}
+async function ensureSignupCaptchaReady() {
+  if (signupCaptchaWidgetId !== null && signupCaptchaRequired) return;
+  if (signupCaptchaSetupPromise) return signupCaptchaSetupPromise;
+  signupCaptchaSetupPromise = (async () => {
+    signupCaptchaHint.textContent = "Loading CAPTCHA verification\u2026";
+    const cfg = await fetchCaptchaConfig();
+    signupCaptchaConfig = cfg;
+    if (cfg?.provider === "hcaptcha" && cfg.key) {
+      signupCaptchaRequired = true;
+      await loadHCaptchaScript();
+      const api2 = getHCaptchaApi();
+      if (!api2) {
+        throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
+      }
+      if (signupCaptchaWidgetId === null) {
+        signupCaptchaWidget.textContent = "";
+        signupCaptchaWidgetId = api2.render(signupCaptchaWidget, {
+          sitekey: cfg.key,
+          callback: (token) => {
+            signupCaptchaToken = token;
+          },
+          "expired-callback": () => {
+            signupCaptchaToken = "";
+          },
+          "error-callback": () => {
+            signupCaptchaToken = "";
+            signupCaptchaHint.textContent = "hCaptcha failed to verify. Please retry the challenge.";
+          }
+        });
+      }
+      signupCaptchaHint.textContent = "Complete the hCaptcha check to create your account.";
+      return;
+    }
+    signupCaptchaRequired = false;
+    signupCaptchaWidget.textContent = "";
+    signupCaptchaWidgetId = null;
+    if (cfg?.provider === "bcaptcha") {
+      signupCaptchaHint.textContent = "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts). Enable hCaptcha in the Blocks Portal to render the widget here and on hosted login.";
+    } else if (cfg) {
+      signupCaptchaHint.textContent = cfg.key ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in the Blocks Portal to render the hCaptcha widget on Create Account.` : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
+    } else {
+      signupCaptchaHint.textContent = "Could not load CAPTCHA settings from SELISE Blocks IAM. Reopen Create Account to retry.";
+    }
+  })().catch((err) => {
+    signupCaptchaHint.textContent = err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
+  }).finally(() => {
+    signupCaptchaSetupPromise = null;
+  });
+  return signupCaptchaSetupPromise;
+}
+function formatSignupError(raw) {
+  const msg = raw instanceof Error ? raw.message : String(raw || "Sign-up failed.");
+  if (/captcha_required/i.test(msg)) {
+    return "CAPTCHA verification is required. Complete hCaptcha and try again.";
+  }
+  if (/captcha_invalid/i.test(msg)) {
+    return "CAPTCHA verification failed or expired. Complete a fresh hCaptcha challenge and try again.";
+  }
+  return msg;
+}
 function toggleAuthBox(mode) {
   authSignupBox.hidden = mode !== "signup";
   authActivateBox.hidden = mode !== "activate";
   authRecoverBox.hidden = mode !== "recover";
+  if (mode === "signup") {
+    void ensureSignupCaptchaReady();
+  }
 }
 authModeSignupBtn.onclick = () => toggleAuthBox(authSignupBox.hidden ? "signup" : null);
 authModeActivateBtn.onclick = () => toggleAuthBox(authActivateBox.hidden ? "activate" : null);
@@ -4561,16 +4707,30 @@ signupForm.onsubmit = async (e) => {
     setStatus(loginStatus, "Passwords do not match.", "error");
     return;
   }
+  if (!signupCaptchaConfig) {
+    await ensureSignupCaptchaReady();
+  }
+  const api2 = getHCaptchaApi();
+  const hcaptchaToken = signupCaptchaToken || (api2 && signupCaptchaWidgetId !== null ? api2.getResponse(signupCaptchaWidgetId) : "");
+  if (signupCaptchaRequired && !hcaptchaToken) {
+    setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
+    return;
+  }
   signupSubmitBtn.disabled = true;
   setStatus(loginStatus, "Creating your Mr. Vault account\u2026", "info");
   try {
-    await signUpAccount({
-      email: signupEmail.value.trim(),
+    const createdEmail = signupEmail.value.trim();
+    const res = await signUpAccount({
+      email: createdEmail,
       password: signupPassword.value,
       firstName: signupFirstName.value.trim(),
-      lastName: signupLastName.value.trim()
+      lastName: signupLastName.value.trim(),
+      captchaCode: hcaptchaToken || void 0
     });
-    const createdEmail = signupEmail.value.trim();
+    const resErr = typeof res.error_description === "string" && res.error_description || typeof res.error === "string" && res.error || res.isSuccess === false && typeof res.message === "string" && res.message || (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
+    if (resErr) {
+      throw new Error(resErr);
+    }
     signupForm.reset();
     resendActivationEmailInput.value = createdEmail;
     toggleAuthBox("activate");
@@ -4580,8 +4740,9 @@ signupForm.onsubmit = async (e) => {
       "success"
     );
   } catch (err) {
-    setStatus(loginStatus, err instanceof Error ? err.message : "Sign-up failed.", "error");
+    setStatus(loginStatus, formatSignupError(err), "error");
   } finally {
+    resetSignupCaptcha();
     signupSubmitBtn.disabled = false;
   }
 };
@@ -5168,11 +5329,11 @@ async function bootstrap() {
       if (urlAction.code) resetCode.value = urlAction.code;
       setStatus(loginStatus, "Set your new password below.", "info");
     }
-    void fetchLoginOptions().then((opts) => {
-      if (opts.length > 0) {
-        const labels = opts.map((o) => String(o.name || o.provider || o.type || "").trim()).filter(Boolean);
-        loginOptionsHint.textContent = labels.length ? `Available Blocks auth methods: ${[...new Set(labels)].join(", ")}` : "Self sign-up and CAPTCHA-protected hosted login enabled.";
-      }
+    void Promise.all([fetchLoginOptions(), fetchCaptchaConfig()]).then(([opts, captchaCfg]) => {
+      const labels = opts.map((o) => String(o.name || o.provider || o.type || "").trim()).filter(Boolean);
+      const captchaNote = captchaCfg?.provider === "hcaptcha" && captchaCfg.key ? "hCaptcha enabled on hosted login and Create Account." : captchaCfg?.provider === "bcaptcha" ? "Login CAPTCHA: bcaptcha (adaptive on failed attempts; switch to hCaptcha in Blocks Portal for always-visible login & signup CAPTCHA)." : captchaCfg?.provider ? `Login CAPTCHA provider: ${captchaCfg.provider}.` : "";
+      const methodsPart = labels.length ? `Available Blocks auth methods: ${[...new Set(labels)].join(", ")}.` : "";
+      loginOptionsHint.textContent = [methodsPart, captchaNote].filter(Boolean).join(" ");
     });
     if (cameFromCallback) {
       const reason = callbackGotBearerToken ? "IAM returned a token, but loading your user profile failed." : "IAM returned no bearer token or active session cookie. Check that third-party/site cookies aren't blocked for slsblx.com.";

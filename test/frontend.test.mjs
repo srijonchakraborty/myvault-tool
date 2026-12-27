@@ -270,10 +270,27 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
     globalThis.window.location.search = "?token=rst-code-55";
     assert.deepEqual(auth.parseAuthUrlAction(), { mode: "reset-password", code: "rst-code-55" });
 
-    mockFetchHandler = async (input) => {
+    let capturedSignupBody = null;
+    mockFetchHandler = async (input, init) => {
       const s = typeof input === "string" ? input : input?.url || String(input);
+      if (s.includes("/iam/v4/idp/oidc-ui-config")) {
+        return new Response(
+          JSON.stringify({ captcha: { provider: "hcaptcha", key: "test-hcaptcha-site-key", generator: "HardCaptchaGenerator" } }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
       if (s.includes("/iam/v4/auth/login-options")) {
-        return new Response(JSON.stringify([{ name: "Email & Password", provider: "iam" }]), {
+        return new Response(
+          JSON.stringify({
+            allowedGrantTypes: ["authorization_code", "refresh_token", "password"],
+            signIn: { oidc: { password: true, social: false }, embedded: { password: true, social: false } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.includes("/iam/v4/auth/signup")) {
+        capturedSignupBody = init?.body ? JSON.parse(String(init.body)) : null;
+        return new Response(JSON.stringify({ isSuccess: true }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -294,9 +311,23 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
     };
 
     try {
+      const captchaCfg = await auth.fetchCaptchaConfig();
+      assert.deepEqual(captchaCfg, {
+        provider: "hcaptcha",
+        key: "test-hcaptcha-site-key",
+        generator: "HardCaptchaGenerator",
+      });
       const opts = await auth.fetchLoginOptions();
-      assert.equal(opts.length, 1);
-      await auth.signUpAccount({ email: "new@example.com", password: "StrongPassword!123", firstName: "New", lastName: "User" });
+      assert.ok(opts.length >= 2);
+      assert.equal(opts.some((o) => o.name === "Blocks SSO"), true);
+      await auth.signUpAccount({
+        email: "new@example.com",
+        password: "StrongPassword!123",
+        firstName: "New",
+        lastName: "User",
+        captchaCode: "hcap-tok-e2e",
+      });
+      assert.equal(capturedSignupBody?.captchaCode, "hcap-tok-e2e");
       const val = await auth.validateActivationCode("act-code-99");
       assert.equal(val.valid, true);
       await auth.activateAccount({ code: "act-code-99", password: "StrongPassword!123" });

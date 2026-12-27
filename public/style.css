@@ -1049,6 +1049,14 @@ dialog.modal::backdrop {
   text-align: left;
 }
 
+.captcha-box {
+  margin-top: 0.85rem;
+}
+
+#signup-captcha-hint:empty {
+  display: none;
+}
+
 
 
 

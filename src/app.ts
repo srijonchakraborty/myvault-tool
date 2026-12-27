@@ -21,6 +21,7 @@ import {
   activateAccount,
   completeHostedLoginCallback,
   createTenantOrganization,
+  fetchCaptchaConfig,
   fetchLoginOptions,
   fetchMyOrganizations,
   fetchOrganizationPolicy,
@@ -42,6 +43,7 @@ import {
   switchActiveOrganization,
   updateOrgUserRoles,
   validateActivationCode,
+  type CaptchaUiConfig,
   type OrganizationSummary,
   type SessionUser,
 } from "./lib/blocks/auth.js";
@@ -68,6 +70,8 @@ const signupLastName = $<HTMLInputElement>("signup-last-name");
 const signupEmail = $<HTMLInputElement>("signup-email");
 const signupPassword = $<HTMLInputElement>("signup-password");
 const signupPasswordConfirm = $<HTMLInputElement>("signup-password-confirm");
+const signupCaptchaWidget = $("signup-captcha-widget");
+const signupCaptchaHint = $("signup-captcha-hint");
 const signupSubmitBtn = $<HTMLButtonElement>("signup-submit-btn");
 const authActivateBox = $("auth-activate-box");
 const activateForm = $<HTMLFormElement>("activate-form");
@@ -2030,10 +2034,153 @@ function renderSuperUsers(users: SuperUserSummary[]): void {
   }
 }
 
+interface HCaptchaApi {
+  render(
+    container: HTMLElement,
+    params: {
+      sitekey: string;
+      callback?: (token: string) => void;
+      "expired-callback"?: () => void;
+      "error-callback"?: () => void;
+    }
+  ): string | number;
+  reset(widgetId?: string | number): void;
+  getResponse(widgetId?: string | number): string;
+}
+
+const HCAPTCHA_SCRIPT_URL = "https://js.hcaptcha.com/1/api.js?render=explicit";
+let hcaptchaScriptPromise: Promise<void> | null = null;
+let signupCaptchaConfig: CaptchaUiConfig | null = null;
+let signupCaptchaWidgetId: string | number | null = null;
+let signupCaptchaToken = "";
+let signupCaptchaRequired = false;
+let signupCaptchaSetupPromise: Promise<void> | null = null;
+
+function getHCaptchaApi(): HCaptchaApi | null {
+  const api = (window as unknown as { hcaptcha?: HCaptchaApi }).hcaptcha;
+  return api && typeof api.render === "function" ? api : null;
+}
+
+function loadHCaptchaScript(): Promise<void> {
+  if (getHCaptchaApi()) return Promise.resolve();
+  if (hcaptchaScriptPromise) return hcaptchaScriptPromise;
+  hcaptchaScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${HCAPTCHA_SCRIPT_URL}"]`);
+    if (existing) {
+      if (getHCaptchaApi()) {
+        resolve();
+        return;
+      }
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => {
+        hcaptchaScriptPromise = null;
+        reject(new Error("Could not load hCaptcha script."));
+      }, { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = HCAPTCHA_SCRIPT_URL;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      hcaptchaScriptPromise = null;
+      reject(new Error("Could not load hCaptcha script. Check network or content blockers."));
+    };
+    document.head.appendChild(script);
+  });
+  return hcaptchaScriptPromise;
+}
+
+function resetSignupCaptcha(): void {
+  signupCaptchaToken = "";
+  const api = getHCaptchaApi();
+  if (api && signupCaptchaWidgetId !== null) {
+    try {
+      api.reset(signupCaptchaWidgetId);
+    } catch {
+      // Ignore reset errors if widget was unmounted.
+    }
+  }
+}
+
+async function ensureSignupCaptchaReady(): Promise<void> {
+  if (signupCaptchaWidgetId !== null && signupCaptchaRequired) return;
+  if (signupCaptchaSetupPromise) return signupCaptchaSetupPromise;
+  signupCaptchaSetupPromise = (async () => {
+    signupCaptchaHint.textContent = "Loading CAPTCHA verification…";
+    const cfg = await fetchCaptchaConfig();
+    signupCaptchaConfig = cfg;
+    if (cfg?.provider === "hcaptcha" && cfg.key) {
+      signupCaptchaRequired = true;
+      await loadHCaptchaScript();
+      const api = getHCaptchaApi();
+      if (!api) {
+        throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
+      }
+      if (signupCaptchaWidgetId === null) {
+        signupCaptchaWidget.textContent = "";
+        signupCaptchaWidgetId = api.render(signupCaptchaWidget, {
+          sitekey: cfg.key,
+          callback: (token: string) => {
+            signupCaptchaToken = token;
+          },
+          "expired-callback": () => {
+            signupCaptchaToken = "";
+          },
+          "error-callback": () => {
+            signupCaptchaToken = "";
+            signupCaptchaHint.textContent = "hCaptcha failed to verify. Please retry the challenge.";
+          },
+        });
+      }
+      signupCaptchaHint.textContent = "Complete the hCaptcha check to create your account.";
+      return;
+    }
+    signupCaptchaRequired = false;
+    signupCaptchaWidget.textContent = "";
+    signupCaptchaWidgetId = null;
+    if (cfg?.provider === "bcaptcha") {
+      signupCaptchaHint.textContent =
+        "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts). Enable hCaptcha in the Blocks Portal to render the widget here and on hosted login.";
+    } else if (cfg) {
+      signupCaptchaHint.textContent = cfg.key
+        ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in the Blocks Portal to render the hCaptcha widget on Create Account.`
+        : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
+    } else {
+      signupCaptchaHint.textContent =
+        "Could not load CAPTCHA settings from SELISE Blocks IAM. Reopen Create Account to retry.";
+    }
+  })()
+    .catch((err) => {
+      signupCaptchaHint.textContent =
+        err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
+    })
+    .finally(() => {
+      signupCaptchaSetupPromise = null;
+    });
+  return signupCaptchaSetupPromise;
+}
+
+function formatSignupError(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : String(raw || "Sign-up failed.");
+  if (/captcha_required/i.test(msg)) {
+    return "CAPTCHA verification is required. Complete hCaptcha and try again.";
+  }
+  if (/captcha_invalid/i.test(msg)) {
+    return "CAPTCHA verification failed or expired. Complete a fresh hCaptcha challenge and try again.";
+  }
+  return msg;
+}
+
 function toggleAuthBox(mode: "signup" | "activate" | "recover" | null): void {
   authSignupBox.hidden = mode !== "signup";
   authActivateBox.hidden = mode !== "activate";
   authRecoverBox.hidden = mode !== "recover";
+  if (mode === "signup") {
+    void ensureSignupCaptchaReady();
+  }
 }
 
 authModeSignupBtn.onclick = () => toggleAuthBox(authSignupBox.hidden ? "signup" : null);
@@ -2046,16 +2193,36 @@ signupForm.onsubmit = async (e) => {
     setStatus(loginStatus, "Passwords do not match.", "error");
     return;
   }
+  if (!signupCaptchaConfig) {
+    await ensureSignupCaptchaReady();
+  }
+  const api = getHCaptchaApi();
+  const hcaptchaToken =
+    signupCaptchaToken ||
+    (api && signupCaptchaWidgetId !== null ? api.getResponse(signupCaptchaWidgetId) : "");
+  if (signupCaptchaRequired && !hcaptchaToken) {
+    setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
+    return;
+  }
   signupSubmitBtn.disabled = true;
   setStatus(loginStatus, "Creating your Mr. Vault account…", "info");
   try {
-    await signUpAccount({
-      email: signupEmail.value.trim(),
+    const createdEmail = signupEmail.value.trim();
+    const res = await signUpAccount({
+      email: createdEmail,
       password: signupPassword.value,
       firstName: signupFirstName.value.trim(),
       lastName: signupLastName.value.trim(),
+      captchaCode: hcaptchaToken || undefined,
     });
-    const createdEmail = signupEmail.value.trim();
+    const resErr =
+      (typeof res.error_description === "string" && res.error_description) ||
+      (typeof res.error === "string" && res.error) ||
+      (res.isSuccess === false && typeof res.message === "string" && res.message) ||
+      (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
+    if (resErr) {
+      throw new Error(resErr);
+    }
     signupForm.reset();
     resendActivationEmailInput.value = createdEmail;
     toggleAuthBox("activate");
@@ -2065,8 +2232,9 @@ signupForm.onsubmit = async (e) => {
       "success"
     );
   } catch (err) {
-    setStatus(loginStatus, err instanceof Error ? err.message : "Sign-up failed.", "error");
+    setStatus(loginStatus, formatSignupError(err), "error");
   } finally {
+    resetSignupCaptcha();
     signupSubmitBtn.disabled = false;
   }
 };
@@ -2694,15 +2862,22 @@ async function bootstrap(): Promise<void> {
       if (urlAction.code) resetCode.value = urlAction.code;
       setStatus(loginStatus, "Set your new password below.", "info");
     }
-    void fetchLoginOptions().then((opts) => {
-      if (opts.length > 0) {
-        const labels = opts
-          .map((o) => String(o.name || o.provider || o.type || "").trim())
-          .filter(Boolean);
-        loginOptionsHint.textContent = labels.length
-          ? `Available Blocks auth methods: ${[...new Set(labels)].join(", ")}`
-          : "Self sign-up and CAPTCHA-protected hosted login enabled.";
-      }
+    void Promise.all([fetchLoginOptions(), fetchCaptchaConfig()]).then(([opts, captchaCfg]) => {
+      const labels = opts
+        .map((o) => String(o.name || o.provider || o.type || "").trim())
+        .filter(Boolean);
+      const captchaNote =
+        captchaCfg?.provider === "hcaptcha" && captchaCfg.key
+          ? "hCaptcha enabled on hosted login and Create Account."
+          : captchaCfg?.provider === "bcaptcha"
+            ? "Login CAPTCHA: bcaptcha (adaptive on failed attempts; switch to hCaptcha in Blocks Portal for always-visible login & signup CAPTCHA)."
+            : captchaCfg?.provider
+              ? `Login CAPTCHA provider: ${captchaCfg.provider}.`
+              : "";
+      const methodsPart = labels.length
+        ? `Available Blocks auth methods: ${[...new Set(labels)].join(", ")}.`
+        : "";
+      loginOptionsHint.textContent = [methodsPart, captchaNote].filter(Boolean).join(" ");
     });
     if (cameFromCallback) {
       const reason = callbackGotBearerToken

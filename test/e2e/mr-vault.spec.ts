@@ -97,10 +97,27 @@ test.afterAll(async () => {
   if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) {
+async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser, options = {}) {
   await context.route("https://blocksapi.slsblx.com/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
+
+    if (url.pathname.includes("/iam/v4/idp/oidc-ui-config")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          passwordPolicy: null,
+          captcha: options.captcha ?? {
+            key: "",
+            provider: "bcaptcha",
+            generator: "HardCaptchaGenerator",
+          },
+          template: null,
+          collectPasswordOnActivation: true,
+        }),
+      });
+    }
 
     if (url.pathname.includes("/iam/v4/idp/initiate")) {
       return route.fulfill({
@@ -135,8 +152,13 @@ async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser) 
       });
     }
 
+    if (url.pathname.includes("/iam/v4/auth/signup")) {
+      const payload = req.postDataJSON?.() || {};
+      if (typeof options.onSignup === "function") options.onSignup(payload);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ isSuccess: true }) });
+    }
+
     if (
-      url.pathname.includes("/iam/v4/auth/signup") ||
       url.pathname.includes("/iam/v4/auth/activate") ||
       url.pathname.includes("/iam/v4/auth/recover") ||
       url.pathname.includes("/iam/v4/auth/reset-password")
@@ -623,12 +645,49 @@ test("Mr. Vault Self Sign-Up, Activation & Super-Admin Kill-Switch E2E", async (
     ],
   });
 
-  // 1. Unauthenticated self sign-up + activation URL flow + password reset view
+  // 1. Unauthenticated self sign-up with hCaptcha + activation URL flow
   const guestCtx = await browser.newContext();
+  await guestCtx.addInitScript(() => {
+    let currentToken = "";
+    let resetCount = 0;
+    let savedCallback = null;
+    (window as any).__hcaptchaResetCount = () => resetCount;
+    (window as any).hcaptcha = {
+      render(container: HTMLElement, params: { sitekey: string; callback?: (t: string) => void }) {
+        savedCallback = params.callback || null;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = "mock-hcaptcha-solve";
+        btn.textContent = `Verify hCaptcha (${params.sitekey})`;
+        btn.onclick = () => {
+          currentToken = "hcap-e2e-token-1";
+          if (savedCallback) savedCallback(currentToken);
+        };
+        container.appendChild(btn);
+        return "mock-widget-1";
+      },
+      getResponse() {
+        return currentToken;
+      },
+      reset() {
+        currentToken = "";
+        resetCount++;
+      },
+    };
+  });
   let guestUser = null;
-  await attachBlocksRoutes(guestCtx, state, () => guestUser, (u) => { guestUser = u; });
+  let signupPayload: Record<string, unknown> | null = null;
+  await attachBlocksRoutes(guestCtx, state, () => guestUser, (u) => { guestUser = u; }, {
+    captcha: {
+      provider: "hcaptcha",
+      key: "test-hcaptcha-site-key",
+      generator: "HardCaptchaGenerator",
+    },
+    onSignup: (payload) => { signupPayload = payload; },
+  });
   const guestPage = await guestCtx.newPage();
   await guestPage.goto(`${serverHandle.baseUrl}/oidc/activate?code=act-e2e-1`);
+  await expect(guestPage.locator("#login-options-hint")).toContainText("hCaptcha enabled on hosted login and Create Account.");
   await expect(guestPage.locator("#auth-activate-box")).toBeVisible();
   await guestPage.fill("#activate-password", "StrongVaultPass!2026");
   await guestPage.fill("#activate-password-confirm", "StrongVaultPass!2026");
@@ -637,13 +696,19 @@ test("Mr. Vault Self Sign-Up, Activation & Super-Admin Kill-Switch E2E", async (
 
   await guestPage.click("#auth-mode-signup-btn");
   await expect(guestPage.locator("#auth-signup-box")).toBeVisible();
+  await expect(guestPage.locator("#mock-hcaptcha-solve")).toContainText("test-hcaptcha-site-key");
   await guestPage.fill("#signup-first-name", "Cara");
   await guestPage.fill("#signup-last-name", "Member");
   await guestPage.fill("#signup-email", "cara@example.com");
   await guestPage.fill("#signup-password", "StrongVaultPass!2026");
   await guestPage.fill("#signup-password-confirm", "StrongVaultPass!2026");
   await guestPage.click("#signup-submit-btn");
+  await expect(guestPage.locator("#login-status")).toContainText("Please complete the hCaptcha verification first.");
+  await guestPage.click("#mock-hcaptcha-solve");
+  await guestPage.click("#signup-submit-btn");
   await expect(guestPage.locator("#login-status")).toContainText("Account created for cara@example.com");
+  expect(signupPayload?.captchaCode).toBe("hcap-e2e-token-1");
+  expect(await guestPage.evaluate(() => (window as any).__hcaptchaResetCount())).toBe(1);
   await guestCtx.close();
 
   // 2. Super Admin signs in -> sees #tab-super, deactivates bob-2 with MFA, reactivates, then offboards
