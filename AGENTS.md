@@ -209,5 +209,6 @@ These rules apply specifically to branch `mr-vault` of **Mr. Vault** on SELISE B
     - Deployment & branch alignment: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)
     - Change-verification workflow & failure analysis: [docs/WORKFLOW.md](./docs/WORKFLOW.md) and [.agents/workflows/change-verification.md](./.agents/workflows/change-verification.md)
     - Testing workflow & suite guide: [docs/TESTING.md](./docs/TESTING.md) and [.agents/workflows/testing.md](./.agents/workflows/testing.md)
+    - Task & session handoff log: [docs/HANDOFF.md](./docs/HANDOFF.md) (update after every significant task, commit, or deploy; zero secrets/PII)
 11. **Checks before shipping.** Follow [.agents/workflows/change-verification.md](./.agents/workflows/change-verification.md): always run `npm run build`, `npm run typecheck:functions`, `blocks data validate --json`, `npm test`, and `npm run test:e2e` (Playwright). Always `--dry-run` before `--yes` on every mutating `blocks` CLI command.
 

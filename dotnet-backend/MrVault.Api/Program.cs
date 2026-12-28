@@ -208,16 +208,90 @@ app.MapPost("/api/auth/token/test", async (
     }
 });
 
-// Allow-listed Mr. Vault Blocks Function proxy routes.
-MapVaultRoute(app, "/api/vault/salt/generate", "vault/salt/generate", isIdempotentRead: true, defaultBody: "{}");
-MapVaultRoute(app, "/api/vault/mfa/status", "vault/mfa/status", isIdempotentRead: true, defaultBody: """{"action":"status"}""");
-MapVaultRoute(app, "/api/vault/keys/list", "vault/keys/list", isIdempotentRead: true, defaultBody: """{"action":"list"}""");
-MapVaultRoute(app, "/api/vault/entries/list", "vault/entries/list", isIdempotentRead: true, defaultBody: """{"action":"list"}""");
-MapVaultRoute(app, "/api/vault/files/list", "vault/files/list", isIdempotentRead: true, defaultBody: """{"action":"list"}""");
-MapVaultRoute(app, "/api/vault/teams/list", "vault/teams/list", isIdempotentRead: true, defaultBody: """{"action":"list"}""");
-MapVaultRoute(app, "/api/vault/audit/list", "vault/audit/list", isIdempotentRead: true, defaultBody: "{}");
-MapVaultRoute(app, "/api/vault/encrypt", "vault/encrypt", isIdempotentRead: false, defaultBody: "{}");
-MapVaultRoute(app, "/api/vault/decrypt", "vault/decrypt", isIdempotentRead: false, defaultBody: "{}");
+// Endpoint catalog & allow-listed Mr. Vault Blocks Function proxy routes.
+var vaultRoutes = new VaultProxyRoute[]
+{
+    // Salt & MFA Step-Up
+    new("/api/vault/salt/generate", "vault/salt/generate", true, "{}"),
+    new("/api/vault/mfa/status", "vault/mfa/status", true, """{"action":"status"}"""),
+    new("/api/vault/mfa/challenge", "vault/mfa/challenge", false, "{}"),
+    new("/api/vault/mfa/verify", "vault/mfa/verify", false, "{}"),
+
+    // PQC Keystore (X-Wing)
+    new("/api/vault/keys/list", "vault/keys/list", true, """{"action":"list"}"""),
+    new("/api/vault/keys/generate", "vault/keys/generate", false, "{}"),
+    new("/api/vault/keys/import", "vault/keys/import", false, "{}"),
+    new("/api/vault/keys/revoke", "vault/keys/revoke", false, "{}"),
+    new("/api/vault/keys/export", "vault/keys/export", false, "{}"),
+    new("/api/vault/keys/code/request", "vault/keys/code/request", false, "{}"),
+    new("/api/vault/keys/send-email", "vault/keys/send-email", false, "{}"),
+
+    // VLTQ Encrypt & Decrypt
+    new("/api/vault/encrypt", "vault/encrypt", false, "{}"),
+    new("/api/vault/decrypt", "vault/decrypt", false, "{}"),
+
+    // Saved Entries & Private Files
+    new("/api/vault/entries/list", "vault/entries/list", true, """{"action":"list"}"""),
+    new("/api/vault/entries/get", "vault/entries/get", false, "{}"),
+    new("/api/vault/entries/delete", "vault/entries/delete", false, "{}"),
+    new("/api/vault/files/list", "vault/files/list", true, """{"action":"list"}"""),
+    new("/api/vault/files/upload", "vault/files/upload", false, "{}"),
+    new("/api/vault/files/download", "vault/files/download", false, "{}"),
+    new("/api/vault/files/delete", "vault/files/delete", false, "{}"),
+
+    // Email Magic-Link Sharing
+    new("/api/vault/share/list", "vault/share/list", true, """{"action":"list"}"""),
+    new("/api/vault/share/inspect", "vault/share/inspect", true, "{}"),
+    new("/api/vault/share/create", "vault/share/create", false, "{}"),
+    new("/api/vault/share/claim", "vault/share/claim", false, "{}"),
+    new("/api/vault/share/revoke", "vault/share/revoke", false, "{}"),
+
+    // Teams Management
+    new("/api/vault/teams/list", "vault/teams/list", true, """{"action":"list"}"""),
+    new("/api/vault/teams/get", "vault/teams/get", true, "{}"),
+    new("/api/vault/teams/directory", "vault/teams/directory", true, """{"action":"directory"}"""),
+    new("/api/vault/teams/create", "vault/teams/create", false, "{}"),
+    new("/api/vault/teams/update", "vault/teams/update", false, "{}"),
+    new("/api/vault/teams/archive", "vault/teams/archive", false, "{}"),
+    new("/api/vault/teams/members/add", "vault/teams/members/add", false, "{}"),
+    new("/api/vault/teams/members/role", "vault/teams/members/role", false, "{}"),
+    new("/api/vault/teams/members/remove", "vault/teams/members/remove", false, "{}"),
+
+    // Super-Admin Governance (vault-super-admin + Default Org + MFA)
+    new("/api/vault/super/users/list", "vault/super/users/list", true, """{"action":"users/list"}"""),
+    new("/api/vault/super/users/deactivate", "vault/super/users/deactivate", false, "{}"),
+    new("/api/vault/super/users/activate", "vault/super/users/activate", false, "{}"),
+    new("/api/vault/super/users/delete", "vault/super/users/delete", false, "{}"),
+
+    // Audit Trail
+    new("/api/vault/audit/list", "vault/audit/list", true, "{}"),
+};
+
+app.MapGet("/api/endpoints", () => Results.Ok(new
+{
+    service = "MrVault.Api",
+    totalEndpoints = vaultRoutes.Length + 5,
+    systemRoutes = new[]
+    {
+        new { method = "GET", path = "/api/health", description = "Service & Blocks configuration status" },
+        new { method = "GET", path = "/api/endpoints", description = "Catalog of all Postman-ready endpoints" },
+        new { method = "GET", path = "/api/auth/token/status", description = "Cached M2M token metadata" },
+        new { method = "POST", path = "/api/auth/token", description = "OAuth 2.0 client_credentials or refresh_token exchange" },
+        new { method = "POST", path = "/api/auth/token/test", description = "End-to-end token test against vault/mfa/status" },
+    },
+    vaultRoutes = vaultRoutes.Select(r => new
+    {
+        method = "POST",
+        path = r.LocalPath,
+        blocksFunctionRoute = r.BlocksRoute,
+        idempotentReadRetries = r.IsIdempotentRead,
+    }),
+}));
+
+foreach (var route in vaultRoutes)
+{
+    MapVaultRoute(app, route.LocalPath, route.BlocksRoute, route.IsIdempotentRead, route.DefaultBody);
+}
 
 app.Run();
 
@@ -244,12 +318,23 @@ static void MapVaultRoute(
         }
 
         var bearerToken = ExtractBearerToken(request);
-        var result = await client.InvokePostAsync(blocksRoute, rawBody, bearerToken, isIdempotentRead, cancellationToken);
-        if (!string.IsNullOrWhiteSpace(result.RequestId))
+        try
         {
-            request.HttpContext.Response.Headers["x-blocks-request-id"] = result.RequestId;
+            var result = await client.InvokePostAsync(blocksRoute, rawBody, bearerToken, isIdempotentRead, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(result.RequestId))
+            {
+                request.HttpContext.Response.Headers["x-blocks-request-id"] = result.RequestId;
+            }
+            return Results.Content(result.Body, result.ContentType, Encoding.UTF8, result.StatusCode);
         }
-        return Results.Content(result.Body, result.ContentType, Encoding.UTF8, result.StatusCode);
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+        {
+            return Results.Json(new
+            {
+                code = "FN_PROXY_ERROR",
+                message = ex.Message,
+            }, statusCode: StatusCodes.Status502BadGateway);
+        }
     });
 }
 
@@ -310,3 +395,9 @@ static async Task<string?> ReadJsonBodyOrDefaultAsync(
         return null;
     }
 }
+
+internal sealed record VaultProxyRoute(
+    string LocalPath,
+    string BlocksRoute,
+    bool IsIdempotentRead,
+    string DefaultBody);

@@ -22,7 +22,7 @@ Follow this workflow on every code, schema, function, or documentation change in
    - Add/update handler integration tests in `test/handlers.test.mjs` for any `functions-app/functions/*.ts` changes (`G-10`).
    - Add/update SDK tests in `test/frontend.test.mjs` for any `src/lib/blocks/*.ts` changes (`G-10`).
    - Add/update Playwright E2E coverage in `test/e2e/mr-vault.spec.ts` for any UI, auth, CAPTCHA, or user-flow changes (`G-11`).
-   - Update `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/GUARDRAILS.md`, `docs/DEPLOYMENT.md`, `docs/TESTING.md`, and `docs/WORKFLOW.md` (plus `docs/PHASE_11_PLAN.md` when Phase 11 items change).
+   - Update `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/GUARDRAILS.md`, `docs/DEPLOYMENT.md`, `docs/TESTING.md`, `docs/WORKFLOW.md`, and `docs/HANDOFF.md` (plus `docs/PHASE_11_PLAN.md` when Phase 11 items change).
 
 4. **Stage 4 — Local Build, Typecheck, Unit, Guardrail & Playwright Gates**
    Follow [.agents/workflows/testing.md](./testing.md):

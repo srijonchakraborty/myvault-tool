@@ -1,0 +1,758 @@
+{
+  "info": {
+    "_postman_id": "9f82c10e-7a88-46c0-a6a4-6f480e76f202",
+    "name": "Mr. Vault .NET API (All Blocks Functions)",
+    "description": "Complete Postman collection for MrVault.Api (http://localhost:5018 or https://localhost:7152). Set bearerToken in MrVault.Local.postman_environment.json from an active session on https://dxtabn-exboa.slsblx.com before invoking user-scoped endpoints.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{bearerToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-refresh token payload into Postman environment when bearerToken is missing or expired.",
+          "const path = pm.request.url.getPath();",
+          "if (path.endsWith('/api/health') || path.endsWith('/api/endpoints') || path.endsWith('/api/auth/token') || path.endsWith('/api/auth/token/status')) {",
+          "  return;",
+          "}",
+          "const currentToken = (pm.environment.get('bearerToken') || '').trim();",
+          "const expiresAt = Number(pm.environment.get('tokenExpiresAt') || 0);",
+          "const isExpired = expiresAt > 0 && Date.now() >= (expiresAt - 30000);",
+          "if (currentToken && !isExpired) return;",
+          "",
+          "const baseUrl = (pm.environment.get('baseUrl') || 'http://localhost:5018').replace(/\\/+$/, '');",
+          "const refreshToken = (pm.environment.get('refreshToken') || '').trim();",
+          "const clientId = (pm.environment.get('clientId') || '').trim();",
+          "const clientSecret = (pm.environment.get('clientSecret') || '').trim();",
+          "let payload = null;",
+          "if (refreshToken) {",
+          "  payload = {",
+          "    grantType: 'refresh_token',",
+          "    refreshToken,",
+          "    clientId: (pm.environment.get('oidcClientId') || '8db01e2d-14dc-4061-bd80-fbd844ed7d14').trim(),",
+          "    scope: 'openid profile offline_access'",
+          "  };",
+          "} else if (clientId && clientSecret) {",
+          "  payload = { grantType: 'client_credentials', clientId, clientSecret };",
+          "}",
+          "if (!payload) return;",
+          "",
+          "pm.sendRequest({",
+          "  url: `${baseUrl}/api/auth/token`,",
+          "  method: 'POST',",
+          "  header: { 'Content-Type': 'application/json' },",
+          "  body: { mode: 'raw', raw: JSON.stringify(payload) }",
+          "}, (err, res) => {",
+          "  if (err || !res || res.code < 200 || res.code >= 300) return;",
+          "  try {",
+          "    const raw = res.json();",
+          "    const data = (raw && raw.data && typeof raw.data === 'object') ? raw.data : raw;",
+          "    const acc = data.access_token || data.accessToken;",
+          "    const ref = data.refresh_token || data.refreshToken;",
+          "    const expSec = Number(data.expires_in || data.expiresIn || 0);",
+          "    if (acc) pm.environment.set('bearerToken', acc);",
+          "    if (ref) pm.environment.set('refreshToken', ref);",
+          "    if (expSec > 0) pm.environment.set('tokenExpiresAt', String(Date.now() + expSec * 1000));",
+          "  } catch (_) {}",
+          "});"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01. Health & Auth",
+      "item": [
+        {
+          "name": "GET Health",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/health"
+          }
+        },
+        {
+          "name": "GET Endpoint Catalog",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/endpoints"
+          }
+        },
+        {
+          "name": "GET Token Status",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/token/status"
+          }
+        },
+        {
+          "name": "POST Exchange M2M Token (client_credentials)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const raw = pm.response.json();",
+                  "const data = (raw && raw.data && typeof raw.data === 'object') ? raw.data : raw;",
+                  "const tok = data.access_token || data.accessToken;",
+                  "const expSec = Number(data.expires_in || data.expiresIn || 0);",
+                  "const expUtc = data.expiresAtUtc || data.expiresUtc;",
+                  "if (tok) pm.environment.set('bearerToken', tok);",
+                  "if (expSec > 0) pm.environment.set('tokenExpiresAt', String(Date.now() + expSec * 1000));",
+                  "else if (expUtc && !Number.isNaN(Date.parse(expUtc))) pm.environment.set('tokenExpiresAt', String(Date.parse(expUtc)));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grantType\": \"client_credentials\",\n  \"forceRefresh\": false\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/token"
+          }
+        },
+        {
+          "name": "POST Refresh User Token (refresh_token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const raw = pm.response.json();",
+                  "const data = (raw && raw.data && typeof raw.data === 'object') ? raw.data : raw;",
+                  "const tok = data.access_token || data.accessToken;",
+                  "const ref = data.refresh_token || data.refreshToken;",
+                  "const expSec = Number(data.expires_in || data.expiresIn || 0);",
+                  "const expUtc = data.expiresAtUtc || data.expiresUtc;",
+                  "if (tok) pm.environment.set('bearerToken', tok);",
+                  "if (ref) pm.environment.set('refreshToken', ref);",
+                  "if (expSec > 0) pm.environment.set('tokenExpiresAt', String(Date.now() + expSec * 1000));",
+                  "else if (expUtc && !Number.isNaN(Date.parse(expUtc))) pm.environment.set('tokenExpiresAt', String(Date.parse(expUtc)));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grantType\": \"refresh_token\",\n  \"refreshToken\": \"{{refreshToken}}\",\n  \"clientId\": \"{{oidcClientId}}\",\n  \"scope\": \"openid profile offline_access\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/token"
+          }
+        },
+        {
+          "name": "POST Token Test (vault/mfa/status)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{baseUrl}}/api/auth/token/test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Salt & MFA Step-Up",
+      "item": [
+        {
+          "name": "POST Generate 12-Char Salt",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.salt) pm.environment.set('salt', j.salt);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{baseUrl}}/api/vault/salt/generate"
+          }
+        },
+        {
+          "name": "POST MFA Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"status\"\n}" },
+            "url": "{{baseUrl}}/api/vault/mfa/status"
+          }
+        },
+        {
+          "name": "POST MFA Challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.challengeId) pm.environment.set('challengeId', j.challengeId);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"challenge\",\n  \"purpose\": \"entry_access\",\n  \"resourceId\": \"{{entryId}}\",\n  \"mfaType\": 2\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/mfa/challenge"
+          }
+        },
+        {
+          "name": "POST MFA Verify",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.stepUpToken) pm.environment.set('stepUpToken', j.stepUpToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"verify\",\n  \"challengeId\": \"{{challengeId}}\",\n  \"verificationCode\": \"123456\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/mfa/verify"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. PQC Keystore (X-Wing)",
+      "item": [
+        {
+          "name": "POST List Keypairs",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"list\",\n  \"teamId\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/keys/list"
+          }
+        },
+        {
+          "name": "POST Generate Keypair",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.item && j.item.id) pm.environment.set('keyPairId', j.item.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"generate\",\n  \"label\": \"Postman PQC Key\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/generate"
+          }
+        },
+        {
+          "name": "POST Import Keypair",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"import\",\n  \"label\": \"Imported PQC Key\",\n  \"publicKeyJson\": \"{}\",\n  \"secretKeyJson\": \"{}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/import"
+          }
+        },
+        {
+          "name": "POST Request Keypair 6-Digit Email Code",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.codeId) pm.environment.set('codeId', j.codeId);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"request-code\",\n  \"keyPairId\": \"{{keyPairId}}\",\n  \"operation\": \"download_zip\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/code/request"
+          }
+        },
+        {
+          "name": "POST Export Keypair ZIP",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"export\",\n  \"keyPairId\": \"{{keyPairId}}\",\n  \"codeId\": \"{{codeId}}\",\n  \"verificationCode\": \"123456\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/export"
+          }
+        },
+        {
+          "name": "POST Send Keypair ZIP by Email",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"send-email\",\n  \"keyPairId\": \"{{keyPairId}}\",\n  \"recipientEmail\": \"recipient@example.com\",\n  \"codeId\": \"{{codeId}}\",\n  \"verificationCode\": \"123456\",\n  \"expiresInHours\": 24,\n  \"maxUses\": 1,\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/send-email"
+          }
+        },
+        {
+          "name": "POST Revoke Keypair",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"revoke\",\n  \"keyPairId\": \"{{keyPairId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/keys/revoke"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. VLTQ Encrypt & Decrypt",
+      "item": [
+        {
+          "name": "POST Encrypt Text (Save VaultEntry)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.entry && j.entry.id) pm.environment.set('entryId', j.entry.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plaintext\": \"Hello from Postman!\",\n  \"saveLabel\": \"Postman Test Note\",\n  \"password\": \"replace-with-strong-12-plus-pass\",\n  \"salt\": \"{{salt}}\",\n  \"keyPairId\": \"{{keyPairId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/encrypt"
+          }
+        },
+        {
+          "name": "POST Decrypt Stored Entry",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"entryId\": \"{{entryId}}\",\n  \"password\": \"replace-with-strong-12-plus-pass\",\n  \"salt\": \"{{salt}}\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/decrypt"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Saved Entries & Private Files",
+      "item": [
+        {
+          "name": "POST List Entries",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"list\",\n  \"query\": \"\",\n  \"teamId\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/entries/list"
+          }
+        },
+        {
+          "name": "POST Get Entry",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"get\",\n  \"entryId\": \"{{entryId}}\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/entries/get"
+          }
+        },
+        {
+          "name": "POST Delete Entry",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"delete\",\n  \"entryId\": \"{{entryId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/entries/delete"
+          }
+        },
+        {
+          "name": "POST List Files",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"list\",\n  \"query\": \"\",\n  \"teamId\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/files/list"
+          }
+        },
+        {
+          "name": "POST Upload Pre-Encrypted .vault File",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.item && j.item.id) pm.environment.set('fileId', j.item.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"upload\",\n  \"fileName\": \"sample.txt.vault\",\n  \"mimeType\": \"application/octet-stream\",\n  \"sizeBytes\": 0,\n  \"encryptedBase64\": \"<VLTQ_BASE64>\",\n  \"keyPairId\": \"{{keyPairId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/files/upload"
+          }
+        },
+        {
+          "name": "POST Download File",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"download\",\n  \"vaultFileId\": \"{{fileId}}\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/files/download"
+          }
+        },
+        {
+          "name": "POST Delete File",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"delete\",\n  \"vaultFileId\": \"{{fileId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/files/delete"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Magic-Link Sharing",
+      "item": [
+        {
+          "name": "POST List Shares",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"list\"\n}" },
+            "url": "{{baseUrl}}/api/vault/share/list"
+          }
+        },
+        {
+          "name": "POST Create Magic Share",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.share && j.share.shareId) pm.environment.set('shareId', j.share.shareId);",
+                  "if (j.magicLink) pm.environment.set('magicToken', j.magicLink);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"create\",\n  \"resourceType\": \"entry\",\n  \"resourceId\": \"{{entryId}}\",\n  \"recipientEmail\": \"recipient@example.com\",\n  \"expiresInHours\": 24,\n  \"maxUses\": 1,\n  \"sendEmail\": false,\n  \"templatePurpose\": \"VaultCustomLinkShare\",\n  \"customNote\": \"Decrypt creds sent separately\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/share/create"
+          }
+        },
+        {
+          "name": "POST Inspect Magic Share",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"inspect\",\n  \"magicToken\": \"{{magicToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/share/inspect"
+          }
+        },
+        {
+          "name": "POST Claim Magic Share",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"claim\",\n  \"magicToken\": \"{{magicToken}}\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/share/claim"
+          }
+        },
+        {
+          "name": "POST Revoke Magic Share",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"revoke\",\n  \"shareId\": \"{{shareId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/share/revoke"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07. Teams & Org Directory",
+      "item": [
+        {
+          "name": "POST List Teams",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"list\"\n}" },
+            "url": "{{baseUrl}}/api/vault/teams/list"
+          }
+        },
+        {
+          "name": "POST Create Team",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.team && j.team.id) pm.environment.set('teamId', j.team.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"create\",\n  \"name\": \"Postman Team Vault\",\n  \"description\": \"Created from Postman\",\n  \"visibility\": \"private\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/teams/create"
+          }
+        },
+        {
+          "name": "POST Get Team Details",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"get\",\n  \"teamId\": \"{{teamId}}\"\n}" },
+            "url": "{{baseUrl}}/api/vault/teams/get"
+          }
+        },
+        {
+          "name": "POST Update Team",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"update\",\n  \"teamId\": \"{{teamId}}\",\n  \"description\": \"Updated description\",\n  \"visibility\": \"private\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/teams/update"
+          }
+        },
+        {
+          "name": "POST Add Team Member",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"members/add\",\n  \"teamId\": \"{{teamId}}\",\n  \"email\": \"teammate@example.com\",\n  \"role\": \"editor\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/teams/members/add"
+          }
+        },
+        {
+          "name": "POST Update Team Member Role",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"members/role\",\n  \"teamId\": \"{{teamId}}\",\n  \"userId\": \"{{targetUserId}}\",\n  \"role\": \"viewer\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/teams/members/role"
+          }
+        },
+        {
+          "name": "POST Remove Team Member",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"members/remove\",\n  \"teamId\": \"{{teamId}}\",\n  \"userId\": \"{{targetUserId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/teams/members/remove"
+          }
+        },
+        {
+          "name": "POST List Org Team Directory",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"directory\",\n  \"search\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/teams/directory"
+          }
+        },
+        {
+          "name": "POST Archive Team",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"archive\",\n  \"teamId\": \"{{teamId}}\"\n}" },
+            "url": "{{baseUrl}}/api/vault/teams/archive"
+          }
+        }
+      ]
+    },
+    {
+      "name": "08. Super-Admin Governance",
+      "item": [
+        {
+          "name": "POST List Tenant Users (Super Admin)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"action\": \"users/list\",\n  \"search\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/super/users/list"
+          }
+        },
+        {
+          "name": "POST Deactivate User (Default Org + MFA)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"users/deactivate\",\n  \"userId\": \"{{targetUserId}}\",\n  \"reason\": \"Policy review\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/super/users/deactivate"
+          }
+        },
+        {
+          "name": "POST Activate User (Default Org + MFA)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"users/activate\",\n  \"userId\": \"{{targetUserId}}\",\n  \"reason\": \"Review approved\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/super/users/activate"
+          }
+        },
+        {
+          "name": "POST Delete / Offboard User (Default Org + MFA)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"users/delete\",\n  \"userId\": \"{{targetUserId}}\",\n  \"reason\": \"Offboarded\",\n  \"stepUpToken\": \"{{stepUpToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/vault/super/users/delete"
+          }
+        }
+      ]
+    },
+    {
+      "name": "09. Audit Trail",
+      "item": [
+        {
+          "name": "POST List Audit Logs",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"teamId\": \"\"\n}" },
+            "url": "{{baseUrl}}/api/vault/audit/list"
+          }
+        }
+      ]
+    }
+  ]
+}

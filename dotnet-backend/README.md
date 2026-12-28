@@ -39,18 +39,32 @@ Local URLs (`Properties/launchSettings.json`):
 | Local Endpoint | Blocks Function Route | Retry Policy |
 |---|---|---|
 | `GET /api/health` | Local only | N/A |
+| `GET /api/endpoints` | Discovery catalog of all 44 routes | N/A |
 | `GET /api/auth/token/status` | Local cached M2M metadata (never returns secrets/tokens) | N/A |
 | `POST /api/auth/token` | `iam.seliseblocks.com/api/oidc/token` (`client_credentials` or `refresh_token`) | Single call (raw server M2M token echoed only in `Development` + loopback) |
 | `POST /api/auth/token/test` | Calls `vault/mfa/status` using Bearer or server M2M token | `FN_WAKING` + idempotent read retries |
 | `POST /api/vault/salt/generate` | `vault/salt/generate` | `FN_WAKING` + idempotent read retries (~63s / 90s cap) |
-| `POST /api/vault/mfa/status` | `vault/mfa/status` | `FN_WAKING` + idempotent read retries |
-| `POST /api/vault/keys/list` | `vault/keys/list` | `FN_WAKING` + idempotent read retries |
-| `POST /api/vault/entries/list` | `vault/entries/list` | `FN_WAKING` + idempotent read retries |
-| `POST /api/vault/files/list` | `vault/files/list` | `FN_WAKING` + idempotent read retries |
-| `POST /api/vault/teams/list` | `vault/teams/list` | `FN_WAKING` + idempotent read retries |
+| `POST /api/vault/mfa/status`, `challenge`, `verify` | `vault/mfa/*` | Read (`status`) + `FN_WAKING` |
+| `POST /api/vault/keys/list`, `generate`, `import`, `revoke`, `export`, `code/request`, `send-email` | `vault/keys/*` | Read (`list`) + `FN_WAKING` |
+| `POST /api/vault/encrypt`, `decrypt` | `vault/encrypt`, `vault/decrypt` | `FN_WAKING` only (no blind mutation retry) |
+| `POST /api/vault/entries/list`, `get`, `delete` | `vault/entries/*` | Read (`list`) + `FN_WAKING` |
+| `POST /api/vault/files/list`, `upload`, `download`, `delete` | `vault/files/*` | Read (`list`) + `FN_WAKING` |
+| `POST /api/vault/share/list`, `inspect`, `create`, `claim`, `revoke` | `vault/share/*` | Read (`list`, `inspect`) + `FN_WAKING` |
+| `POST /api/vault/teams/list`, `get`, `directory`, `create`, `update`, `archive`, `members/add`, `members/role`, `members/remove` | `vault/teams/*` | Read (`list`, `get`, `directory`) + `FN_WAKING` |
+| `POST /api/vault/super/users/list`, `deactivate`, `activate`, `delete` | `vault/super/users/*` | Read (`list`) + `FN_WAKING` |
 | `POST /api/vault/audit/list` | `vault/audit/list` | `FN_WAKING` + idempotent read retries |
-| `POST /api/vault/encrypt` | `vault/encrypt` | `FN_WAKING` only (no blind mutation retry) |
-| `POST /api/vault/decrypt` | `vault/decrypt` | `FN_WAKING` only (no blind mutation retry) |
+
+## Postman Usage
+
+1. Start the `.NET 10` API locally:
+   ```powershell
+   dotnet run --project dotnet-backend/MrVault.Api --launch-profile http
+   ```
+2. In Postman, import both files:
+   - [MrVault.Api.postman_collection.json](./postman/MrVault.Api.postman_collection.json) (45 requests grouped into 9 folders with automatic token-capture & pre-request refresh scripts)
+   - [MrVault.Local.postman_environment.json](./postman/MrVault.Local.postman_environment.json) (`baseUrl` = `http://localhost:5018`)
+3. Optionally run [call-vault-endpoint.ps1](./postman/call-vault-endpoint.ps1) to exchange/store a token payload into a gitignored `MrVault.Local.secret.postman_environment.json` file or invoke endpoints directly from PowerShell.
+4. Full guides: [POSTMAN_CALL_GUIDE.md](./postman/POSTMAN_CALL_GUIDE.md) and [TOKEN_SCRIPTS.md](./postman/TOKEN_SCRIPTS.md).
 
 ## Quick Smoke Test
 

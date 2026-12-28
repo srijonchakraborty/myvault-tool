@@ -15,3 +15,5 @@ dotnet-backend/**/bin/
 dotnet-backend/**/obj/
 dotnet-backend/**/*.user
 dotnet-backend/**/appsettings.Development.json
+dotnet-backend/postman/*.secret.postman_environment.json
+*.token.json

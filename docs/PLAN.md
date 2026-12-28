@@ -103,13 +103,17 @@ Allow an authenticated Vault owner to share a stored VLTQ text entry (`VaultEntr
 2. **Public & Private Keypair ZIP Email Delivery (`VaultKeyPairEmailShare`):** `vault-keys` action `send-email` seals `[vault-pqc.pub.json, vault-pqc.key.json]` ZIP bytes using `sealKeypairZipPayload` (`KEYSHARE` domain-separated chunk sealing), creates an email-bound single-use claim link (`/share#<token>`, `resourceType: "keypair"`), and delivers it via `VaultKeyPairEmailShare` without ever putting plaintext private keys in emails.
 3. **Keypair ZIP Verification Codes (`VaultKeyPairVerificationCode`):** Both downloading (`download_zip`) and emailing (`send_zip_email`) Public & Private Keypair ZIPs require a CSPRNG 6-digit single-use verification code emailed to the key owner (`POST /vault/keys/code/request`) with `"Public & Private Key ZIP"` subject & purpose, stored hashed in `mr_vault_key_codes` (10 min TTL, max 5 attempts), paired with server-side MFA step-up when enabled.
 
-### Phase 11 — Self Sign-Up, CAPTCHA, Personal Organizations/Teams & Super-User Control (Planned To-Do)
+### Phase 11 — Self Sign-Up, CAPTCHA, Personal Organizations/Teams & Super-User Control (In Progress — MFA & Portal hCaptcha Pending)
 - Full plan & tracked To-Do checklist documented in [PHASE_11_PLAN.md](./PHASE_11_PLAN.md):
-  - `[ ]` Enable login/signup CAPTCHA (`blocks captcha save`: `bcaptcha` / `recaptcha` / `hcaptcha`) (`M-01`).
-  - `[ ]` Enable public self sign-up & email activation (`blocks iam signup-settings save`, `default-roles: vault-member`).
-  - `[ ]` Enable self-service Personal Organization & Team Vault creation for any signed-in user (`allowOrgCreationFromSignup`, `allowOrgCreationFromCloud`, `switchOrganization`).
-  - `[ ]` Provision `vault-super-admin` user governance (`vault-super` + `mr_vault_user_blocks` immediate kill-switch for deactivate / reactivate / delete access).
-  - `[ ]` Enable Layer-1/Layer-2 MFA rollout (`blocks mfa config save`, OIDC `--require-mfa`, `MFA_STEP_UP_ENABLED=true`) once accounts enroll.
+  - `[x]` Login CAPTCHA (`bcaptcha` `6b300331dd0b3938c5d2fef9` live) + dynamic hCaptcha frontend/CSP support (`8f45fdd`, live on `https://dxtabn-exboa.slsblx.com`). Pending manual step: add & enable hCaptcha site/secret keys in Blocks Portal and retire `bcaptcha`.
+  - `[x]` Public self sign-up & email activation (`blocks iam signup-settings save`, `default-roles: vault-member`, `1e0171c`).
+  - `[x]` Self-service Personal Organization & Team Vault creation (`allowOrgCreationFromSignup`, `allowOrgCreationFromCloud`, `switchOrganization`, `1e0171c`).
+  - `[x]` Provision `vault-super-admin` user governance (`vault-super` + `mr_vault_user_blocks` immediate kill-switch, `1e0171c`).
+  - `[ ]` Enable Layer-1/Layer-2 MFA rollout (`blocks mfa config save`, OIDC `--require-mfa`, `MFA_STEP_UP_ENABLED=true`) once accounts enroll (separate confirmation).
+
+### Phase 12 — `.NET 10` Companion Backend (`MrVault.Api`) & Postman Tooling (Complete)
+- Added standalone ASP.NET Core Minimal API (`dotnet-backend/MrVault.Backend.slnx`, `net10.0`) exposing 5 system/token endpoints + 39 allow-listed `vault/*` proxy routes (44 total), Singleton OAuth 2.0 `client_credentials` / `refresh_token` exchange (`BlocksTokenProvider` supporting camelCase/snake_case/nested `data`), free-plan cold-start retries (`BlocksFunctionsClient`), scoped M2M support (`allowServiceClient` on `vault-salt` and `vault-mfa` `status`), Postman collection (45 requests), and PowerShell helper (`call-vault-endpoint.ps1`).
+- Ongoing session & task state is tracked in [HANDOFF.md](./HANDOFF.md).
 
 ## Risk Register
 
