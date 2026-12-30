@@ -2739,18 +2739,40 @@ async function fetchLoginOptions() {
     return [];
   }
 }
+function extractAuthErrorText(res) {
+  if (typeof res === "string" && res.trim()) return res.trim();
+  if (!res || typeof res !== "object") return "";
+  const obj = res;
+  const nestedData = obj.data && typeof obj.data === "object" ? obj.data : void 0;
+  const errDesc = typeof obj.error_description === "string" && obj.error_description || typeof nestedData?.error_description === "string" && nestedData.error_description || "";
+  const errCode = typeof obj.error === "string" && obj.error || typeof nestedData?.error === "string" && nestedData.error || "";
+  if (errDesc || errCode) {
+    return errDesc && errCode ? `${errDesc} (${errCode})` : errDesc || errCode;
+  }
+  const errorsObj = obj.errors ?? nestedData?.errors;
+  if (Array.isArray(errorsObj) && errorsObj.length > 0) {
+    return errorsObj.map(String).filter(Boolean).join(" ");
+  }
+  if (errorsObj && typeof errorsObj === "object") {
+    const msgs = Object.values(errorsObj).flatMap((v) => Array.isArray(v) ? v.map(String) : [String(v || "")]).map((s) => s.trim()).filter(Boolean);
+    if (msgs.length > 0) return msgs.join(" ");
+  }
+  if (obj.isSuccess === false) {
+    return typeof obj.message === "string" && obj.message.trim() ? obj.message.trim() : "Request was rejected by SELISE Blocks IAM.";
+  }
+  return "";
+}
 async function signInWithPassword(params) {
+  const code = params.captchaCode?.trim() || void 0;
   const res = await blocksClient.auth.login({
     username: params.email,
     password: params.password,
-    captchaCode: params.captchaCode?.trim() || void 0
+    // AuthController /iam/v4/auth/login validates `captcha_code` (snake_case), while SDK types declare `captchaCode`.
+    ...code ? { captcha_code: code, captchaCode: code } : {}
   });
-  const nestedData = res?.data && typeof res.data === "object" ? res.data : void 0;
-  const errCode = typeof res?.error === "string" && res.error || typeof nestedData?.error === "string" && nestedData.error || "";
-  const errDesc = typeof res?.error_description === "string" && res.error_description || typeof nestedData?.error_description === "string" && nestedData.error_description || res?.isSuccess === false && typeof res.message === "string" && res.message || "";
-  if (errCode || errDesc || res?.isSuccess === false || res?.captcha_required === true) {
-    const codeSuffix = errCode ? ` (${errCode})` : "";
-    throw new Error((errDesc || errCode || "Sign-in was rejected by SELISE Blocks IAM.") + (errDesc && errCode ? codeSuffix : ""));
+  const errMsg = extractAuthErrorText(res);
+  if (errMsg || res?.captcha_required === true) {
+    throw new Error(errMsg || "Sign-in was rejected by SELISE Blocks IAM.");
   }
   if (res?.mfaRequired === true || res?.requiresMfa === true || typeof res?.mfaId === "string") {
     throw new Error("MFA verification is required for this account. Use 'Sign in with SELISE Blocks SSO' to complete sign-in.");
@@ -4831,7 +4853,7 @@ signupForm.onsubmit = async (e) => {
       lastName: signupLastName.value.trim(),
       captchaCode: latest.token || void 0
     });
-    const resErr = typeof res.error_description === "string" && res.error_description || typeof res.error === "string" && res.error || res.isSuccess === false && typeof res.message === "string" && res.message || (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
+    const resErr = extractAuthErrorText(res) || typeof res.error_description === "string" && res.error_description || (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
     if (resErr) {
       throw new Error(resErr);
     }

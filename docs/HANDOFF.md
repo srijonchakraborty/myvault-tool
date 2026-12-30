@@ -42,7 +42,7 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 - **Completed:**
   - Enabled `hcaptcha` (`6b3495d5a903b1d10543eb00`, `aab05bd8-4e04-435a-b5fa-8dbc2d5430c0`) and disabled `bcaptcha` (`6b300331dd0b3938c5d2fef9`) via `blocks captcha enable/disable --yes --json`.
   - Verified `blocks captcha list --json` reports `activeForLogin: "6b3495d5a903b1d10543eb00"` and `blocksClient.auth.idp.uiConfig()` returns `provider: "hcaptcha"`.
-  - Added `#login-form` with `#login-captcha-widget` directly on `#login-view` (`signInWithPassword` in `src/lib/blocks/auth.ts`, shared `createHCaptchaController` in `src/app.ts`) alongside **Sign in with SELISE Blocks SSO**, plus unit and Playwright E2E coverage.
+  - Added `#login-form` with `#login-captcha-widget` directly on `#login-view` (`signInWithPassword` in `src/lib/blocks/auth.ts` sending `captcha_code` for `/iam/v4/auth/login`, `extractAuthErrorText` for `errors` objects, `#login-status` moved right below `#login-form`, shared `createHCaptchaController` in `src/app.ts`) alongside **Sign in with SELISE Blocks SSO**, plus unit and Playwright E2E coverage.
 
 ### 2026-12-30 — Fix transient network retry on keypair ZIP export & modal waking status
 - **Root cause:** `api.exportKeyPair`, `api.getEntry`, `api.downloadFile`, `api.decrypt`, and stateless `api.encrypt` (`saveToStorage: false`) used `writeOpts` (`retryNetwork: false`), so any browser `TypeError` (`Failed to fetch` from idle HTTP/2 reset, gateway 502/503 without CORS, or pod wake drop) failed immediately instead of retrying, and non-JSON 502/503/504 `BlocksApiError` responses were not retried. In addition, modal `onWaking` notices updated `#status` behind the `<dialog>` backdrop instead of the open modal's status banner.

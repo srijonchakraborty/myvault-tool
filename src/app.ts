@@ -21,6 +21,7 @@ import {
   activateAccount,
   completeHostedLoginCallback,
   createTenantOrganization,
+  extractAuthErrorText,
   fetchCaptchaConfig,
   fetchLoginOptions,
   fetchMyOrganizations,
@@ -2297,9 +2298,8 @@ signupForm.onsubmit = async (e) => {
       captchaCode: latest.token || undefined,
     });
     const resErr =
+      extractAuthErrorText(res) ||
       (typeof res.error_description === "string" && res.error_description) ||
-      (typeof res.error === "string" && res.error) ||
-      (res.isSuccess === false && typeof res.message === "string" && res.message) ||
       (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
     if (resErr) {
       throw new Error(resErr);

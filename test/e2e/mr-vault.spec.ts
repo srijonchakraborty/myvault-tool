@@ -155,7 +155,7 @@ async function attachBlocksRoutes(context, state, getActiveUser, setActiveUser, 
     if (url.pathname.includes("/iam/v4/auth/login")) {
       const payload = req.postDataJSON?.() || {};
       if (typeof options.onLogin === "function") options.onLogin(payload);
-      if (options.requireLoginCaptcha && !payload.captchaCode) {
+      if (options.requireLoginCaptcha && !payload.captcha_code) {
         return route.fulfill({
           status: 400,
           contentType: "application/json",
@@ -793,7 +793,7 @@ test("Mr. Vault Self Sign-Up, Activation & Super-Admin Kill-Switch E2E", async (
   await guestPage.click("#login-submit-btn");
   await expect(guestPage.locator("#app-view")).toBeVisible();
   await expect(guestPage.locator("#signed-in-user")).toContainText("Cara Member");
-  expect(String(loginPayload?.captchaCode || "")).toContain("hcap-e2e-token-");
+  expect(String(loginPayload?.captcha_code || "")).toContain("hcap-e2e-token-");
   await guestCtx.close();
 
   // 2. Super Admin signs in -> sees #tab-super, deactivates bob-2 with MFA, reactivates, then offboards

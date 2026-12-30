@@ -410,7 +410,7 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
       }
       if (s.includes("/iam/v4/auth/login")) {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
-        if (!body.captchaCode) {
+        if (!body.captcha_code) {
           return new Response(
             JSON.stringify({
               error: "captcha_enabled",
