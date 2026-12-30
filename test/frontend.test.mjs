@@ -196,14 +196,89 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
           /not automatically retried to avoid duplicate changes/
         );
         assert.equal(writeAttempts, 1);
+
+        writeAttempts = 0;
+        await assert.rejects(
+          () =>
+            api.encrypt({
+              plaintext: "secret",
+              password: "pw",
+              salt: "123456789012",
+              saveToStorage: true,
+              saveLabel: "My Entry",
+            }),
+          /not automatically retried to avoid duplicate changes/
+        );
+        assert.equal(writeAttempts, 1);
       } finally {
+        mockFetchHandler = prevHandler;
+      }
+
+      // Single-use guarded export/read/compute calls must recover automatically from transient network drops & 502/503 gateway errors.
+      const realSetTimeout = globalThis.setTimeout;
+      globalThis.setTimeout = (fn) => realSetTimeout(fn, 0);
+      try {
+        let exportAttempts = 0;
+        mockFetchHandler = async (input) => {
+          const s = typeof input === "string" ? input : input?.url || String(input);
+          if (s.includes("vault/keys/export")) {
+            exportAttempts++;
+            if (exportAttempts === 1) throw new TypeError("Failed to fetch");
+            if (exportAttempts === 2) {
+              return new Response("<html>503 Service Unavailable</html>", {
+                status: 503,
+                headers: { "content-type": "text/html" },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                fileName: "Srijon-keypair.zip",
+                contentType: "application/zip",
+                zipBase64: "UEs=",
+                keyFingerprint: "3dbf39",
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
+            );
+          }
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        };
+        const exported = await api.exportKeyPair({
+          keyPairId: "kp-1",
+          codeId: "code-1",
+          verificationCode: "958576",
+        });
+        assert.equal(exported.fileName, "Srijon-keypair.zip");
+        assert.equal(exportAttempts, 3);
+
+        let computeAttempts = 0;
+        mockFetchHandler = async () => {
+          computeAttempts++;
+          if (computeAttempts === 1) throw new TypeError("fetch failed");
+          return new Response(JSON.stringify({ ciphertextBase64: "VmxUUQ==" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        };
+        const enc = await api.encrypt({
+          plaintext: "hello",
+          password: "pw",
+          salt: "123456789012",
+          saveToStorage: false,
+        });
+        assert.equal(enc.ciphertextBase64, "VmxUUQ==");
+        assert.equal(computeAttempts, 2);
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
         mockFetchHandler = prevHandler;
       }
 
       // Read-only call must tolerate >5 transient cold-start drops (older 14s/5-attempt budget failed at 5).
       let readAttempts = 0;
-      const realSetTimeout = globalThis.setTimeout;
-      globalThis.setTimeout = (fn) => realSetTimeout(fn, 0);
+      const realSetTimeout2 = globalThis.setTimeout;
+      globalThis.setTimeout = (fn) => realSetTimeout2(fn, 0);
       mockFetchHandler = async () => {
         readAttempts++;
         if (readAttempts <= 6) throw new TypeError("Failed to fetch");
@@ -217,7 +292,7 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
         assert.equal(woke.userId, "u-woke");
         assert.equal(readAttempts, 7);
       } finally {
-        globalThis.setTimeout = realSetTimeout;
+        globalThis.setTimeout = realSetTimeout2;
         mockFetchHandler = prevHandler;
       }
     } finally {

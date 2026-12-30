@@ -326,7 +326,15 @@ function setStatus(el: HTMLElement, message: string, tone: StatusTone = "info"):
   else delete el.dataset.tone;
 }
 
-const api = createVaultFunctionsApi((msg) => setStatus(statusEl, msg, "info"));
+function resolveWakingStatusEl(): HTMLElement {
+  if (mfaModal.open) return mfaModalStatus;
+  if (keyCodeModal.open) return keyCodeStatus;
+  if (keySendModal.open) return keySendStatus;
+  if (shareModal.open) return shareModalStatus;
+  return statusEl;
+}
+
+const api = createVaultFunctionsApi((msg) => setStatus(resolveWakingStatusEl(), msg, "info"));
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";

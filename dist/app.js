@@ -2267,7 +2267,10 @@ var MfaRequiredError = class extends Error {
 };
 function isTransientNetworkError(err) {
   if (!(err instanceof TypeError)) return false;
-  return /networkerror|failed to fetch|load failed|network request failed/i.test(err.message);
+  return /networkerror|failed to fetch|fetch failed|load failed|network request failed/i.test(err.message);
+}
+function isRetryableGatewayError(err) {
+  return err instanceof BlocksApiError && !(err instanceof BlocksFunctionError) && (err.status === 502 || err.status === 503 || err.status === 504);
 }
 async function callFn(target, body, options = {}) {
   const backoffMs = [1500, 2500, 4e3, 5e3, 6e3, 8e3, 8e3, 8e3, 1e4, 1e4];
@@ -2295,7 +2298,7 @@ async function callFn(target, body, options = {}) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
-      } else if (options.retryNetwork && isTransientNetworkError(err) && withinBudget) {
+      } else if (options.retryNetwork && (isTransientNetworkError(err) || isRetryableGatewayError(err)) && withinBudget) {
         retried = true;
         options.onWaking?.(`Connecting to Vault backend (waking from idle, ~50s typical)\u2026 retry ${attempt}/${maxAttempts - 1}.`);
         await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 6e3));
@@ -2343,22 +2346,22 @@ function createVaultFunctionsApi(onWaking) {
       return callFn("vault/keys/code/request", { action: "request-code", ...params }, writeOpts);
     },
     exportKeyPair(params) {
-      return callFn("vault/keys/export", { action: "export", ...params }, writeOpts);
+      return callFn("vault/keys/export", { action: "export", ...params }, readOpts);
     },
     sendKeyPairByEmail(params) {
       return callFn("vault/keys/send-email", { action: "send-email", ...params }, writeOpts);
     },
     encrypt(params) {
-      return callFn("vault/encrypt", params, writeOpts);
+      return callFn("vault/encrypt", params, params.saveToStorage ? writeOpts : readOpts);
     },
     decrypt(params) {
-      return callFn("vault/decrypt", params, writeOpts);
+      return callFn("vault/decrypt", params, readOpts);
     },
     listEntries(query = "", teamId = "") {
       return callFn("vault/entries/list", { action: "list", query, teamId }, readOpts);
     },
     getEntry(entryId, stepUpToken) {
-      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, writeOpts);
+      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, readOpts);
     },
     deleteEntry(entryId) {
       return callFn("vault/entries/delete", { action: "delete", entryId }, writeOpts);
@@ -2370,7 +2373,7 @@ function createVaultFunctionsApi(onWaking) {
       return callFn("vault/files/upload", { action: "upload", ...params }, writeOpts);
     },
     downloadFile(vaultFileId, stepUpToken) {
-      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, writeOpts);
+      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, readOpts);
     },
     deleteFile(vaultFileId) {
       return callFn("vault/files/delete", { action: "delete", vaultFileId }, writeOpts);
@@ -3020,7 +3023,14 @@ function setStatus(el, message, tone = "info") {
   if (message) el.dataset.tone = tone;
   else delete el.dataset.tone;
 }
-var api = createVaultFunctionsApi((msg) => setStatus(statusEl, msg, "info"));
+function resolveWakingStatusEl() {
+  if (mfaModal.open) return mfaModalStatus;
+  if (keyCodeModal.open) return keyCodeStatus;
+  if (keySendModal.open) return keySendStatus;
+  if (shareModal.open) return shareModalStatus;
+  return statusEl;
+}
+var api = createVaultFunctionsApi((msg) => setStatus(resolveWakingStatusEl(), msg, "info"));
 function bytesToBase64(bytes) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 32768) {

@@ -488,10 +488,20 @@ test("Mr. Vault full E2E: SSO login, keygen, VLTQ encrypt/decrypt, MFA step-up, 
   const dlEmail = state.sentMails.at(-1);
   expect(dlEmail.purpose).toBe("VaultKeyPairVerificationCode");
   await page2.fill("#key-code-input", dlEmail.bodyDataContext.VerificationCode);
+  let exportAbortedOnce = false;
+  await page2.route("https://os.seliseblocks.com/api/fn/vault/keys/export", async (route) => {
+    if (!exportAbortedOnce) {
+      exportAbortedOnce = true;
+      return route.abort("failed");
+    }
+    return route.fallback();
+  });
   await page2.click("#key-code-confirm-btn");
   await completeMfaModal(page2, state.expectedOtp);
+  await expect(page2.locator("#key-code-status")).toContainText("Connecting to Vault backend", { timeout: 5000 });
   const zipDownload = await zipDownloadPromise;
   expect(zipDownload.suggestedFilename()).toContain("-keypair.zip");
+  expect(exportAbortedOnce).toBe(true);
 
   // Send Public & Private Keypair ZIP to Bob's email via verification code + MFA step-up
   await page2.locator("#keys-list .saved-item button", { hasText: "Send Keypair (Email)" }).click();

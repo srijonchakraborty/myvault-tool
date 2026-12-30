@@ -1,6 +1,6 @@
 // Typed RPC client calling deployed Blocks Functions through @seliseblocks/client.
 // Contains zero cryptography and zero raw fetch calls against api.seliseblocks.com.
-import { BlocksFunctionError } from "@seliseblocks/client";
+import { BlocksApiError, BlocksFunctionError } from "@seliseblocks/client";
 import { functionsClient } from "./client.js";
 
 export type MfaPurpose =
@@ -234,7 +234,15 @@ interface CallFnOptions {
 
 function isTransientNetworkError(err: unknown): boolean {
   if (!(err instanceof TypeError)) return false;
-  return /networkerror|failed to fetch|load failed|network request failed/i.test(err.message);
+  return /networkerror|failed to fetch|fetch failed|load failed|network request failed/i.test(err.message);
+}
+
+function isRetryableGatewayError(err: unknown): err is BlocksApiError {
+  return (
+    err instanceof BlocksApiError &&
+    !(err instanceof BlocksFunctionError) &&
+    (err.status === 502 || err.status === 503 || err.status === 504)
+  );
 }
 
 async function callFn<T>(
@@ -269,7 +277,7 @@ async function callFn<T>(
           await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
-      } else if (options.retryNetwork && isTransientNetworkError(err) && withinBudget) {
+      } else if ((options.retryNetwork && (isTransientNetworkError(err) || isRetryableGatewayError(err))) && withinBudget) {
         retried = true;
         options.onWaking?.(`Connecting to Vault backend (waking from idle, ~50s typical)… retry ${attempt}/${maxAttempts - 1}.`);
         await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1] ?? 6000));
@@ -363,7 +371,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       stepUpToken?: string;
       passphrase?: string;
     }): Promise<{ fileName: string; contentType: string; zipBase64: string; keyFingerprint: string }> {
-      return callFn("vault/keys/export", { action: "export", ...params }, writeOpts);
+      return callFn("vault/keys/export", { action: "export", ...params }, readOpts);
     },
 
     sendKeyPairByEmail(params: {
@@ -392,7 +400,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       publicKeyJson?: string;
       teamId?: string;
     }): Promise<Record<string, unknown>> {
-      return callFn("vault/encrypt", params, writeOpts);
+      return callFn("vault/encrypt", params, params.saveToStorage ? writeOpts : readOpts);
     },
 
     decrypt(params: {
@@ -408,7 +416,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       password: string;
       salt: string;
     }): Promise<Record<string, unknown>> {
-      return callFn("vault/decrypt", params, writeOpts);
+      return callFn("vault/decrypt", params, readOpts);
     },
 
     listEntries(query = "", teamId = ""): Promise<{ items: EntrySummary[] }> {
@@ -416,7 +424,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
     },
 
     getEntry(entryId: string, stepUpToken: string): Promise<{ item: EntryDetail }> {
-      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, writeOpts);
+      return callFn("vault/entries/get", { action: "get", entryId, stepUpToken }, readOpts);
     },
 
     deleteEntry(entryId: string): Promise<{ ok: boolean; id: string }> {
@@ -445,7 +453,7 @@ export function createVaultFunctionsApi(onWaking?: StatusListener) {
       sha256: string;
       encryptedBase64: string;
     }> {
-      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, writeOpts);
+      return callFn("vault/files/download", { action: "download", vaultFileId, stepUpToken }, readOpts);
     },
 
     deleteFile(vaultFileId: string): Promise<{ ok: boolean; id: string }> {

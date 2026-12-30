@@ -10,7 +10,7 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 
 ---
 
-## Current Snapshot (2026-12-28)
+## Current Snapshot (2026-12-30)
 
 | Surface | State | Reference |
 |---|---|---|
@@ -37,6 +37,14 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 ---
 
 ## Handoff Log
+
+### 2026-12-30 — Fix transient network retry on keypair ZIP export & modal waking status
+- **Root cause:** `api.exportKeyPair`, `api.getEntry`, `api.downloadFile`, `api.decrypt`, and stateless `api.encrypt` (`saveToStorage: false`) used `writeOpts` (`retryNetwork: false`), so any browser `TypeError` (`Failed to fetch` from idle HTTP/2 reset, gateway 502/503 without CORS, or pod wake drop) failed immediately instead of retrying, and non-JSON 502/503/504 `BlocksApiError` responses were not retried. In addition, modal `onWaking` notices updated `#status` behind the `<dialog>` backdrop instead of the open modal's status banner.
+- **Completed:**
+  - Updated `src/lib/blocks/api.ts` (`callFn` retries `BlocksApiError` 502/503/504 when `retryNetwork` is enabled; switched single-use-token-guarded/stateless calls `exportKeyPair`, `getEntry`, `downloadFile`, `decrypt`, and stateless `encrypt` to `readOpts`).
+  - Updated `src/app.ts` (`resolveWakingStatusEl()`) so waking/retry notices render in the active open modal's status banner (`#mfa-modal-status`, `#key-code-status`, `#key-send-status`, `#share-modal-status`).
+  - Added retry/non-retry unit tests in `test/frontend.test.mjs` and Playwright transient-abort recovery assertion in `test/e2e/mr-vault.spec.ts`; rebuilt `dist/`.
+- **Next:** Push `mr-vault` / `dev` and run `blocks release deploy` (pending user confirmation) so `https://dxtabn-exboa.slsblx.com` serves the updated bundle.
 
 ### 2026-12-28 — Complete `.NET` 44-route catalog, Postman tooling & start task handoffs
 - **Completed:**
