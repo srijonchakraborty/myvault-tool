@@ -418,6 +418,39 @@ export async function fetchLoginOptions(): Promise<Array<Record<string, unknown>
   }
 }
 
+export async function signInWithPassword(params: {
+  email: string;
+  password: string;
+  captchaCode?: string;
+}): Promise<Record<string, unknown>> {
+  const res = (await blocksClient.auth.login({
+    username: params.email,
+    password: params.password,
+    captchaCode: params.captchaCode?.trim() || undefined,
+  })) as Record<string, unknown>;
+  const nestedData = res?.data && typeof res.data === "object"
+    ? (res.data as Record<string, unknown>)
+    : undefined;
+  const errCode =
+    (typeof res?.error === "string" && res.error) ||
+    (typeof nestedData?.error === "string" && nestedData.error) ||
+    "";
+  const errDesc =
+    (typeof res?.error_description === "string" && res.error_description) ||
+    (typeof nestedData?.error_description === "string" && nestedData.error_description) ||
+    (res?.isSuccess === false && typeof res.message === "string" && res.message) ||
+    "";
+  if (errCode || errDesc || res?.isSuccess === false || res?.captcha_required === true) {
+    const codeSuffix = errCode ? ` (${errCode})` : "";
+    throw new Error((errDesc || errCode || "Sign-in was rejected by SELISE Blocks IAM.") + (errDesc && errCode ? codeSuffix : ""));
+  }
+  if (res?.mfaRequired === true || res?.requiresMfa === true || typeof res?.mfaId === "string") {
+    throw new Error("MFA verification is required for this account. Use 'Sign in with SELISE Blocks SSO' to complete sign-in.");
+  }
+  captureTokensFromAuthResponse(res);
+  return res;
+}
+
 export async function signUpAccount(params: {
   email: string;
   password: string;

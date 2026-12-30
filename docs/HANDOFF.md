@@ -14,10 +14,10 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 
 | Surface | State | Reference |
 |---|---|---|
-| Git branch / sync | `mr-vault` (synced to `origin/dev` for Blocks Release) | `78c9408` + `.NET` 44-route catalog, Postman tooling & handoff docs |
-| Frontend Release | Live on `https://dxtabn-exboa.slsblx.com` | Build `6e663a6e-4102-4a73-8499-e14f8e161983` (`796aa9b`, digest `sha256:8573e24b…e428`), left sidebar + cold-start retry + hCaptcha dynamic UI + CSP |
+| Git branch / sync | `mr-vault` (synced to `origin/dev` for Blocks Release) | `403e8b7` (keypair export retry + modal waking status) |
+| Frontend Release | Live on `https://dxtabn-exboa.slsblx.com` | Build `34afe25c-41ca-46a4-ad01-4528f0b10073` (`403e8b7`, digest `sha256:4ab45ddd…e89a`), key export retry + modal waking status + hCaptcha dynamic UI + CSP |
 | Blocks Functions | Deployed (`warnings: []`, `recordedInOs: true`) | Deploy `d78b595dd09c217d7a6d2`, `liveCommitId: 745b123a12f647818dd8d98da096dd9a`, free plan (`sleeping` when idle >30 min, ~50s wake-up) |
-| CAPTCHA (Blocks IAM) | `bcaptcha` active (adaptive on failed logins; hidden in Portal UI) | Record `6b300331dd0b3938c5d2fef9` (`activeForLogin`), awaiting user's **hCaptcha** Site key & Secret key in Portal |
+| CAPTCHA (Blocks IAM) | `hcaptcha` active (`activeForLogin`) | Record `6b3495d5a903b1d10543eb00` (`isEnable: true`, site key `aab05bd8-4e04-435a-b5fa-8dbc2d5430c0`); `bcaptcha` `6b300331dd0b3938c5d2fef9` disabled |
 | MFA Policy | Temporarily relaxed (`MFA_STEP_UP_ENABLED=false`) | Pending separate user confirmation after accounts enroll TOTP/Email MFA |
 | `.NET 10` Backend (`dotnet-backend/MrVault.Api`) | 5 system/token endpoints + 39 allow-listed `vault/*` proxy routes (44 total) | M2M credential `mr-vault-dotnet-be` (`e36c5896-0c26-4f68-ad7b-c7e625ba5e4b`, secret only in local `dotnet user-secrets`) |
 | Postman Tooling (`dotnet-backend/postman/`) | 45-request collection + local env template + PowerShell token helper + guides | Secret env file `*.secret.postman_environment.json` and `*.token.json` are gitignored |
@@ -27,7 +27,7 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 
 ## Open / Pending Items
 
-- [ ] **hCaptcha Portal activation (user action):** In SELISE Blocks Portal → `Mr. Vault` (`D3624fe80c197453893d2dbc478e8e76d`) → Captcha → Add Configuration → choose **`hCaptcha`**, enter Site key + Secret key (domains: `dxtabn-exboa.slsblx.com`, `iam.seliseblocks.com`), Save & Enable. Then run `blocks captcha list --json` and retire `bcaptcha` (`6b300331dd0b3938c5d2fef9`, `--dry-run` → `--yes`) so `activeForLogin` switches to hCaptcha. Verify live widget rendering under strict CSP on both hosted login and **Create Account**.
+- [x] **hCaptcha Portal & CLI activation:** `hcaptcha` (`6b3495d5a903b1d10543eb00`, site key `aab05bd8-4e04-435a-b5fa-8dbc2d5430c0`) enabled and `bcaptcha` (`6b300331dd0b3938c5d2fef9`) disabled (`activeForLogin: "6b3495d5a903b1d10543eb00"`, `uiConfig()` returns `provider: "hcaptcha"`). Verify live widget rendering in your browser on hosted login (`iam.seliseblocks.com`) and **Create Account** (`https://dxtabn-exboa.slsblx.com`), and decide if you also want an embedded login form on `#login-view`.
 - [ ] **MFA Lockout-Safe Rollout (separate confirmation):** Once accounts confirm TOTP/Email MFA enrollment, enable `blocks mfa config save`, OIDC `--require-mfa --allowed-mfa-methods 1,2`, and `MFA_STEP_UP_ENABLED=true`.
 - [ ] **Two-user live RLS isolation smoke test:** Verify owner/team/org isolation, `share_claim` recipient binding, and `vault-super` revocation using two real non-admin accounts (impersonated CLI tokens bypass RLS).
 - [ ] **Optional `.NET` follow-ups:** Add `dotnet-backend/MrVault.Api.Tests` (xUnit + stub `HttpMessageHandler`), and optionally expose a reverse HTTPS callback endpoint (`Blocks Functions` → `.NET` via `blocks logic proxy` or `fetch` + Blocks Secret).
@@ -37,6 +37,12 @@ Living handoff log for branch **`mr-vault`** (SELISE Blocks OS project `Mr. Vaul
 ---
 
 ## Handoff Log
+
+### 2026-12-30 — Embedded Login Form + hCaptcha Widget & Activation (`6b3495d5a903b1d10543eb00`)
+- **Completed:**
+  - Enabled `hcaptcha` (`6b3495d5a903b1d10543eb00`, `aab05bd8-4e04-435a-b5fa-8dbc2d5430c0`) and disabled `bcaptcha` (`6b300331dd0b3938c5d2fef9`) via `blocks captcha enable/disable --yes --json`.
+  - Verified `blocks captcha list --json` reports `activeForLogin: "6b3495d5a903b1d10543eb00"` and `blocksClient.auth.idp.uiConfig()` returns `provider: "hcaptcha"`.
+  - Added `#login-form` with `#login-captcha-widget` directly on `#login-view` (`signInWithPassword` in `src/lib/blocks/auth.ts`, shared `createHCaptchaController` in `src/app.ts`) alongside **Sign in with SELISE Blocks SSO**, plus unit and Playwright E2E coverage.
 
 ### 2026-12-30 — Fix transient network retry on keypair ZIP export & modal waking status
 - **Root cause:** `api.exportKeyPair`, `api.getEntry`, `api.downloadFile`, `api.decrypt`, and stateless `api.encrypt` (`saveToStorage: false`) used `writeOpts` (`retryNetwork: false`), so any browser `TypeError` (`Failed to fetch` from idle HTTP/2 reset, gateway 502/503 without CORS, or pod wake drop) failed immediately instead of retrying, and non-JSON 502/503/504 `BlocksApiError` responses were not retried. In addition, modal `onWaking` notices updated `#status` behind the `<dialog>` backdrop instead of the open modal's status banner.

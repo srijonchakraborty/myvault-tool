@@ -15,9 +15,22 @@
       <span class="badge">Blocks OS · VLTQ</span>
     </div>
     <p class="hint">All post-quantum cryptography, key sealing, storage access, and MFA verification run exclusively on SELISE Blocks OS backend Functions.</p>
+    <form id="login-form" autocomplete="on">
+      <label for="login-email">Email address</label>
+      <input id="login-email" type="email" autocomplete="email" required placeholder="you@example.com">
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" required placeholder="Enter your password">
+      <div id="login-captcha-section" class="captcha-box" aria-live="polite">
+        <div id="login-captcha-widget"></div>
+        <p id="login-captcha-hint" class="hint"></p>
+      </div>
+      <div class="actions">
+        <button id="login-submit-btn" type="submit">Sign in</button>
+        <button id="sso-login-btn" type="button" class="plain">Sign in with SELISE Blocks SSO</button>
+      </div>
+    </form>
     <div class="actions">
-      <button id="sso-login-btn" type="button">Sign in with SELISE Blocks SSO</button>
-      <button id="auth-mode-signup-btn" type="button" class="plain">Create Account</button>
+      <button id="auth-mode-signup-btn" type="button" class="plain small">Create Account</button>
       <button id="auth-mode-activate-btn" type="button" class="plain small">Activate Account</button>
       <button id="auth-mode-recover-btn" type="button" class="plain small">Reset Password</button>
     </div>

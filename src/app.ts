@@ -37,6 +37,7 @@ import {
   resetAccountPassword,
   resolveCurrentSession,
   revokeOrgUserMembership,
+  signInWithPassword,
   signOut,
   signUpAccount,
   startHostedLogin,
@@ -57,6 +58,12 @@ type StatusTone = "info" | "success" | "warning" | "error";
 // Views
 const loginView = $("login-view");
 const appView = $("app-view");
+const loginForm = $<HTMLFormElement>("login-form");
+const loginEmail = $<HTMLInputElement>("login-email");
+const loginPassword = $<HTMLInputElement>("login-password");
+const loginCaptchaWidget = $("login-captcha-widget");
+const loginCaptchaHint = $("login-captcha-hint");
+const loginSubmitBtn = $<HTMLButtonElement>("login-submit-btn");
 const ssoLoginBtn = $<HTMLButtonElement>("sso-login-btn");
 const authModeSignupBtn = $<HTMLButtonElement>("auth-mode-signup-btn");
 const authModeActivateBtn = $<HTMLButtonElement>("auth-mode-activate-btn");
@@ -2060,11 +2067,7 @@ interface HCaptchaApi {
 
 const HCAPTCHA_SCRIPT_URL = "https://js.hcaptcha.com/1/api.js?render=explicit";
 let hcaptchaScriptPromise: Promise<void> | null = null;
-let signupCaptchaConfig: CaptchaUiConfig | null = null;
-let signupCaptchaWidgetId: string | number | null = null;
-let signupCaptchaToken = "";
-let signupCaptchaRequired = false;
-let signupCaptchaSetupPromise: Promise<void> | null = null;
+let cachedCaptchaConfigPromise: Promise<CaptchaUiConfig | null> | null = null;
 
 function getHCaptchaApi(): HCaptchaApi | null {
   const api = (window as unknown as { hcaptcha?: HCaptchaApi }).hcaptcha;
@@ -2103,79 +2106,113 @@ function loadHCaptchaScript(): Promise<void> {
   return hcaptchaScriptPromise;
 }
 
-function resetSignupCaptcha(): void {
-  signupCaptchaToken = "";
-  const api = getHCaptchaApi();
-  if (api && signupCaptchaWidgetId !== null) {
-    try {
-      api.reset(signupCaptchaWidgetId);
-    } catch {
-      // Ignore reset errors if widget was unmounted.
+function getSharedCaptchaConfig(): Promise<CaptchaUiConfig | null> {
+  if (!cachedCaptchaConfigPromise) {
+    cachedCaptchaConfigPromise = fetchCaptchaConfig().catch(() => null);
+  }
+  return cachedCaptchaConfigPromise;
+}
+
+function createHCaptchaController(widgetEl: HTMLElement, hintEl: HTMLElement, readyMessage: string) {
+  let config: CaptchaUiConfig | null = null;
+  let widgetId: string | number | null = null;
+  let token = "";
+  let required = false;
+  let setupPromise: Promise<void> | null = null;
+
+  function reset(): void {
+    token = "";
+    const hcap = getHCaptchaApi();
+    if (hcap && widgetId !== null) {
+      try {
+        hcap.reset(widgetId);
+      } catch {
+        // Ignore reset errors if widget was unmounted.
+      }
     }
   }
+
+  async function ensureReady(forceRefresh = false): Promise<void> {
+    if (!forceRefresh && widgetId !== null && required) return;
+    if (setupPromise) return setupPromise;
+    if (forceRefresh) cachedCaptchaConfigPromise = null;
+    setupPromise = (async () => {
+      hintEl.textContent = "Loading CAPTCHA verification…";
+      const cfg = await getSharedCaptchaConfig();
+      config = cfg;
+      if (cfg?.provider === "hcaptcha" && cfg.key) {
+        required = true;
+        await loadHCaptchaScript();
+        const hcap = getHCaptchaApi();
+        if (!hcap) {
+          throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
+        }
+        if (widgetId === null) {
+          widgetEl.textContent = "";
+          widgetId = hcap.render(widgetEl, {
+            sitekey: cfg.key,
+            callback: (tok: string) => {
+              token = tok;
+            },
+            "expired-callback": () => {
+              token = "";
+            },
+            "error-callback": () => {
+              token = "";
+              hintEl.textContent = "hCaptcha failed to verify. Please retry the challenge.";
+            },
+          });
+        }
+        hintEl.textContent = readyMessage;
+        return;
+      }
+      required = false;
+      widgetEl.textContent = "";
+      widgetId = null;
+      if (cfg?.provider === "bcaptcha") {
+        hintEl.textContent =
+          "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts).";
+      } else if (cfg) {
+        hintEl.textContent = cfg.key
+          ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in Blocks Portal to render the hCaptcha widget.`
+          : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
+      } else {
+        hintEl.textContent = "Could not load CAPTCHA settings from SELISE Blocks IAM.";
+      }
+    })()
+      .catch((err) => {
+        hintEl.textContent =
+          err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
+      })
+      .finally(() => {
+        setupPromise = null;
+      });
+    return setupPromise;
+  }
+
+  function readToken(): { required: boolean; token: string; hasConfig: boolean } {
+    const hcap = getHCaptchaApi();
+    const resolved = token || (hcap && widgetId !== null ? hcap.getResponse(widgetId) : "");
+    return { required, token: resolved, hasConfig: Boolean(config) };
+  }
+
+  return { ensureReady, reset, readToken };
 }
 
-async function ensureSignupCaptchaReady(): Promise<void> {
-  if (signupCaptchaWidgetId !== null && signupCaptchaRequired) return;
-  if (signupCaptchaSetupPromise) return signupCaptchaSetupPromise;
-  signupCaptchaSetupPromise = (async () => {
-    signupCaptchaHint.textContent = "Loading CAPTCHA verification…";
-    const cfg = await fetchCaptchaConfig();
-    signupCaptchaConfig = cfg;
-    if (cfg?.provider === "hcaptcha" && cfg.key) {
-      signupCaptchaRequired = true;
-      await loadHCaptchaScript();
-      const api = getHCaptchaApi();
-      if (!api) {
-        throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
-      }
-      if (signupCaptchaWidgetId === null) {
-        signupCaptchaWidget.textContent = "";
-        signupCaptchaWidgetId = api.render(signupCaptchaWidget, {
-          sitekey: cfg.key,
-          callback: (token: string) => {
-            signupCaptchaToken = token;
-          },
-          "expired-callback": () => {
-            signupCaptchaToken = "";
-          },
-          "error-callback": () => {
-            signupCaptchaToken = "";
-            signupCaptchaHint.textContent = "hCaptcha failed to verify. Please retry the challenge.";
-          },
-        });
-      }
-      signupCaptchaHint.textContent = "Complete the hCaptcha check to create your account.";
-      return;
-    }
-    signupCaptchaRequired = false;
-    signupCaptchaWidget.textContent = "";
-    signupCaptchaWidgetId = null;
-    if (cfg?.provider === "bcaptcha") {
-      signupCaptchaHint.textContent =
-        "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts). Enable hCaptcha in the Blocks Portal to render the widget here and on hosted login.";
-    } else if (cfg) {
-      signupCaptchaHint.textContent = cfg.key
-        ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in the Blocks Portal to render the hCaptcha widget on Create Account.`
-        : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
-    } else {
-      signupCaptchaHint.textContent =
-        "Could not load CAPTCHA settings from SELISE Blocks IAM. Reopen Create Account to retry.";
-    }
-  })()
-    .catch((err) => {
-      signupCaptchaHint.textContent =
-        err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
-    })
-    .finally(() => {
-      signupCaptchaSetupPromise = null;
-    });
-  return signupCaptchaSetupPromise;
-}
+const loginCaptcha = createHCaptchaController(
+  loginCaptchaWidget,
+  loginCaptchaHint,
+  "Complete the hCaptcha check to sign in."
+);
+const signupCaptcha = createHCaptchaController(
+  signupCaptchaWidget,
+  signupCaptchaHint,
+  "Complete the hCaptcha check to create your account."
+);
 
-function formatSignupError(raw: unknown): string {
-  const msg = raw instanceof Error ? raw.message : String(raw || "Sign-up failed.");
-  if (/captcha_required/i.test(msg)) {
+function formatAuthCaptchaError(raw: unknown, fallback: string): string {
+  const msg = raw instanceof Error ? raw.message : String(raw || fallback);
+  if (/captcha_required|captcha_enabled/i.test(msg)) {
     return "CAPTCHA verification is required. Complete hCaptcha and try again.";
   }
   if (/captcha_invalid/i.test(msg)) {
@@ -2189,7 +2226,7 @@ function toggleAuthBox(mode: "signup" | "activate" | "recover" | null): void {
   authActivateBox.hidden = mode !== "activate";
   authRecoverBox.hidden = mode !== "recover";
   if (mode === "signup") {
-    void ensureSignupCaptchaReady();
+    void signupCaptcha.ensureReady();
   }
 }
 
@@ -2197,20 +2234,54 @@ authModeSignupBtn.onclick = () => toggleAuthBox(authSignupBox.hidden ? "signup" 
 authModeActivateBtn.onclick = () => toggleAuthBox(authActivateBox.hidden ? "activate" : null);
 authModeRecoverBtn.onclick = () => toggleAuthBox(authRecoverBox.hidden ? "recover" : null);
 
+loginForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const state = loginCaptcha.readToken();
+  if (!state.hasConfig) {
+    await loginCaptcha.ensureReady();
+  }
+  const latest = loginCaptcha.readToken();
+  if (latest.required && !latest.token) {
+    setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
+    return;
+  }
+  loginSubmitBtn.disabled = true;
+  ssoLoginBtn.disabled = true;
+  setStatus(loginStatus, "Signing in…", "info");
+  try {
+    await signInWithPassword({
+      email: loginEmail.value.trim(),
+      password: loginPassword.value,
+      captchaCode: latest.token || undefined,
+    });
+    loginForm.reset();
+    setStatus(loginStatus, "");
+    await bootstrap();
+  } catch (err) {
+    const msg = formatAuthCaptchaError(err, "Sign-in failed.");
+    setStatus(loginStatus, msg, "error");
+    if (/captcha/i.test(msg) && !latest.required) {
+      void loginCaptcha.ensureReady(true);
+    }
+  } finally {
+    loginPassword.value = "";
+    loginCaptcha.reset();
+    loginSubmitBtn.disabled = false;
+    ssoLoginBtn.disabled = false;
+  }
+};
+
 signupForm.onsubmit = async (e) => {
   e.preventDefault();
   if (signupPassword.value !== signupPasswordConfirm.value) {
     setStatus(loginStatus, "Passwords do not match.", "error");
     return;
   }
-  if (!signupCaptchaConfig) {
-    await ensureSignupCaptchaReady();
+  if (!signupCaptcha.readToken().hasConfig) {
+    await signupCaptcha.ensureReady();
   }
-  const api = getHCaptchaApi();
-  const hcaptchaToken =
-    signupCaptchaToken ||
-    (api && signupCaptchaWidgetId !== null ? api.getResponse(signupCaptchaWidgetId) : "");
-  if (signupCaptchaRequired && !hcaptchaToken) {
+  const latest = signupCaptcha.readToken();
+  if (latest.required && !latest.token) {
     setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
     return;
   }
@@ -2223,7 +2294,7 @@ signupForm.onsubmit = async (e) => {
       password: signupPassword.value,
       firstName: signupFirstName.value.trim(),
       lastName: signupLastName.value.trim(),
-      captchaCode: hcaptchaToken || undefined,
+      captchaCode: latest.token || undefined,
     });
     const resErr =
       (typeof res.error_description === "string" && res.error_description) ||
@@ -2238,13 +2309,15 @@ signupForm.onsubmit = async (e) => {
     toggleAuthBox("activate");
     setStatus(
       loginStatus,
-      `Account created for ${createdEmail}. Check your email to activate your account, then sign in with SSO.`,
+      `Account created for ${createdEmail}. Check your email to activate your account, then sign in.`,
       "success"
     );
   } catch (err) {
-    setStatus(loginStatus, formatSignupError(err), "error");
+    setStatus(loginStatus, formatAuthCaptchaError(err, "Sign-up failed."), "error");
   } finally {
-    resetSignupCaptcha();
+    signupPassword.value = "";
+    signupPasswordConfirm.value = "";
+    signupCaptcha.reset();
     signupSubmitBtn.disabled = false;
   }
 };
@@ -2360,6 +2433,8 @@ logoutBtn.onclick = async () => {
   await signOut();
   appView.hidden = true;
   loginView.hidden = false;
+  loginCaptcha.reset();
+  void loginCaptcha.ensureReady();
   setStatus(loginStatus, "Signed out.", "info");
 };
 
@@ -2825,6 +2900,17 @@ backupGenBtn.onclick = async () => {
   }
 };
 
+let idleListenersBound = false;
+const scheduleIdleClear = () => {
+  if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
+  idleClearTimer = window.setTimeout(() => {
+    if (!appView.hidden) {
+      clearSensitiveWorkspaceState();
+      setStatus(statusEl, "Cleared sensitive inputs after 15 minutes of inactivity.", "info");
+    }
+  }, 15 * 60_000);
+};
+
 async function bootstrap(): Promise<void> {
   updateSaltCount();
   const pendingShare = capturePendingMagicLinkFromUrl();
@@ -2862,6 +2948,8 @@ async function bootstrap(): Promise<void> {
     loginView.hidden = false;
     appView.hidden = true;
     ssoLoginBtn.disabled = false;
+    loginSubmitBtn.disabled = false;
+    void loginCaptcha.ensureReady();
     const urlAction = parseAuthUrlAction();
     if (urlAction.mode === "activate") {
       toggleAuthBox("activate");
@@ -2929,17 +3017,11 @@ async function bootstrap(): Promise<void> {
     const msg = err instanceof Error ? err.message : "Could not check MFA status.";
     setStatus(statusEl, `Backend notice: ${msg}`, "warning");
   }
-  const scheduleIdleClear = () => {
-    if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
-    idleClearTimer = window.setTimeout(() => {
-      if (!appView.hidden) {
-        clearSensitiveWorkspaceState();
-        setStatus(statusEl, "Cleared sensitive inputs after 15 minutes of inactivity.", "info");
-      }
-    }, 15 * 60_000);
-  };
-  for (const evt of ["pointerdown", "keydown"] as const) {
-    window.addEventListener(evt, scheduleIdleClear, { passive: true });
+  if (!idleListenersBound) {
+    idleListenersBound = true;
+    for (const evt of ["pointerdown", "keydown"] as const) {
+      window.addEventListener(evt, scheduleIdleClear, { passive: true });
+    }
   }
   scheduleIdleClear();
 

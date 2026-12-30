@@ -2739,6 +2739,25 @@ async function fetchLoginOptions() {
     return [];
   }
 }
+async function signInWithPassword(params) {
+  const res = await blocksClient.auth.login({
+    username: params.email,
+    password: params.password,
+    captchaCode: params.captchaCode?.trim() || void 0
+  });
+  const nestedData = res?.data && typeof res.data === "object" ? res.data : void 0;
+  const errCode = typeof res?.error === "string" && res.error || typeof nestedData?.error === "string" && nestedData.error || "";
+  const errDesc = typeof res?.error_description === "string" && res.error_description || typeof nestedData?.error_description === "string" && nestedData.error_description || res?.isSuccess === false && typeof res.message === "string" && res.message || "";
+  if (errCode || errDesc || res?.isSuccess === false || res?.captcha_required === true) {
+    const codeSuffix = errCode ? ` (${errCode})` : "";
+    throw new Error((errDesc || errCode || "Sign-in was rejected by SELISE Blocks IAM.") + (errDesc && errCode ? codeSuffix : ""));
+  }
+  if (res?.mfaRequired === true || res?.requiresMfa === true || typeof res?.mfaId === "string") {
+    throw new Error("MFA verification is required for this account. Use 'Sign in with SELISE Blocks SSO' to complete sign-in.");
+  }
+  captureTokensFromAuthResponse(res);
+  return res;
+}
 async function signUpAccount(params) {
   const captchaCode = params.captchaCode?.trim() || void 0;
   return await blocksClient.auth.signup({
@@ -2789,6 +2808,12 @@ var $ = (id) => document.getElementById(id);
 var MAX_FILE_BYTES = 5 * 1024 * 1024;
 var loginView = $("login-view");
 var appView = $("app-view");
+var loginForm = $("login-form");
+var loginEmail = $("login-email");
+var loginPassword = $("login-password");
+var loginCaptchaWidget = $("login-captcha-widget");
+var loginCaptchaHint = $("login-captcha-hint");
+var loginSubmitBtn = $("login-submit-btn");
 var ssoLoginBtn = $("sso-login-btn");
 var authModeSignupBtn = $("auth-mode-signup-btn");
 var authModeActivateBtn = $("auth-mode-activate-btn");
@@ -4598,11 +4623,7 @@ function renderSuperUsers(users) {
 }
 var HCAPTCHA_SCRIPT_URL = "https://js.hcaptcha.com/1/api.js?render=explicit";
 var hcaptchaScriptPromise = null;
-var signupCaptchaConfig = null;
-var signupCaptchaWidgetId = null;
-var signupCaptchaToken = "";
-var signupCaptchaRequired = false;
-var signupCaptchaSetupPromise = null;
+var cachedCaptchaConfigPromise = null;
 function getHCaptchaApi() {
   const api2 = window.hcaptcha;
   return api2 && typeof api2.render === "function" ? api2 : null;
@@ -4638,69 +4659,99 @@ function loadHCaptchaScript() {
   });
   return hcaptchaScriptPromise;
 }
-function resetSignupCaptcha() {
-  signupCaptchaToken = "";
-  const api2 = getHCaptchaApi();
-  if (api2 && signupCaptchaWidgetId !== null) {
-    try {
-      api2.reset(signupCaptchaWidgetId);
-    } catch {
+function getSharedCaptchaConfig() {
+  if (!cachedCaptchaConfigPromise) {
+    cachedCaptchaConfigPromise = fetchCaptchaConfig().catch(() => null);
+  }
+  return cachedCaptchaConfigPromise;
+}
+function createHCaptchaController(widgetEl, hintEl, readyMessage) {
+  let config = null;
+  let widgetId = null;
+  let token = "";
+  let required = false;
+  let setupPromise = null;
+  function reset() {
+    token = "";
+    const hcap = getHCaptchaApi();
+    if (hcap && widgetId !== null) {
+      try {
+        hcap.reset(widgetId);
+      } catch {
+      }
     }
   }
-}
-async function ensureSignupCaptchaReady() {
-  if (signupCaptchaWidgetId !== null && signupCaptchaRequired) return;
-  if (signupCaptchaSetupPromise) return signupCaptchaSetupPromise;
-  signupCaptchaSetupPromise = (async () => {
-    signupCaptchaHint.textContent = "Loading CAPTCHA verification\u2026";
-    const cfg = await fetchCaptchaConfig();
-    signupCaptchaConfig = cfg;
-    if (cfg?.provider === "hcaptcha" && cfg.key) {
-      signupCaptchaRequired = true;
-      await loadHCaptchaScript();
-      const api2 = getHCaptchaApi();
-      if (!api2) {
-        throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
+  async function ensureReady(forceRefresh = false) {
+    if (!forceRefresh && widgetId !== null && required) return;
+    if (setupPromise) return setupPromise;
+    if (forceRefresh) cachedCaptchaConfigPromise = null;
+    setupPromise = (async () => {
+      hintEl.textContent = "Loading CAPTCHA verification\u2026";
+      const cfg = await getSharedCaptchaConfig();
+      config = cfg;
+      if (cfg?.provider === "hcaptcha" && cfg.key) {
+        required = true;
+        await loadHCaptchaScript();
+        const hcap = getHCaptchaApi();
+        if (!hcap) {
+          throw new Error("hCaptcha script loaded without exposing window.hcaptcha.");
+        }
+        if (widgetId === null) {
+          widgetEl.textContent = "";
+          widgetId = hcap.render(widgetEl, {
+            sitekey: cfg.key,
+            callback: (tok) => {
+              token = tok;
+            },
+            "expired-callback": () => {
+              token = "";
+            },
+            "error-callback": () => {
+              token = "";
+              hintEl.textContent = "hCaptcha failed to verify. Please retry the challenge.";
+            }
+          });
+        }
+        hintEl.textContent = readyMessage;
+        return;
       }
-      if (signupCaptchaWidgetId === null) {
-        signupCaptchaWidget.textContent = "";
-        signupCaptchaWidgetId = api2.render(signupCaptchaWidget, {
-          sitekey: cfg.key,
-          callback: (token) => {
-            signupCaptchaToken = token;
-          },
-          "expired-callback": () => {
-            signupCaptchaToken = "";
-          },
-          "error-callback": () => {
-            signupCaptchaToken = "";
-            signupCaptchaHint.textContent = "hCaptcha failed to verify. Please retry the challenge.";
-          }
-        });
+      required = false;
+      widgetEl.textContent = "";
+      widgetId = null;
+      if (cfg?.provider === "bcaptcha") {
+        hintEl.textContent = "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts).";
+      } else if (cfg) {
+        hintEl.textContent = cfg.key ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in Blocks Portal to render the hCaptcha widget.` : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
+      } else {
+        hintEl.textContent = "Could not load CAPTCHA settings from SELISE Blocks IAM.";
       }
-      signupCaptchaHint.textContent = "Complete the hCaptcha check to create your account.";
-      return;
-    }
-    signupCaptchaRequired = false;
-    signupCaptchaWidget.textContent = "";
-    signupCaptchaWidgetId = null;
-    if (cfg?.provider === "bcaptcha") {
-      signupCaptchaHint.textContent = "hCaptcha is not active yet in SELISE Blocks IAM (current login provider: bcaptcha, which only triggers after failed login attempts). Enable hCaptcha in the Blocks Portal to render the widget here and on hosted login.";
-    } else if (cfg) {
-      signupCaptchaHint.textContent = cfg.key ? `Active CAPTCHA provider in Blocks IAM is ${cfg.provider}; switch to hcaptcha in the Blocks Portal to render the hCaptcha widget on Create Account.` : `Active CAPTCHA provider (${cfg.provider}) has no site key configured yet.`;
-    } else {
-      signupCaptchaHint.textContent = "Could not load CAPTCHA settings from SELISE Blocks IAM. Reopen Create Account to retry.";
-    }
-  })().catch((err) => {
-    signupCaptchaHint.textContent = err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
-  }).finally(() => {
-    signupCaptchaSetupPromise = null;
-  });
-  return signupCaptchaSetupPromise;
+    })().catch((err) => {
+      hintEl.textContent = err instanceof Error ? err.message : "Could not initialize hCaptcha widget.";
+    }).finally(() => {
+      setupPromise = null;
+    });
+    return setupPromise;
+  }
+  function readToken() {
+    const hcap = getHCaptchaApi();
+    const resolved = token || (hcap && widgetId !== null ? hcap.getResponse(widgetId) : "");
+    return { required, token: resolved, hasConfig: Boolean(config) };
+  }
+  return { ensureReady, reset, readToken };
 }
-function formatSignupError(raw) {
-  const msg = raw instanceof Error ? raw.message : String(raw || "Sign-up failed.");
-  if (/captcha_required/i.test(msg)) {
+var loginCaptcha = createHCaptchaController(
+  loginCaptchaWidget,
+  loginCaptchaHint,
+  "Complete the hCaptcha check to sign in."
+);
+var signupCaptcha = createHCaptchaController(
+  signupCaptchaWidget,
+  signupCaptchaHint,
+  "Complete the hCaptcha check to create your account."
+);
+function formatAuthCaptchaError(raw, fallback) {
+  const msg = raw instanceof Error ? raw.message : String(raw || fallback);
+  if (/captcha_required|captcha_enabled/i.test(msg)) {
     return "CAPTCHA verification is required. Complete hCaptcha and try again.";
   }
   if (/captcha_invalid/i.test(msg)) {
@@ -4713,24 +4764,59 @@ function toggleAuthBox(mode) {
   authActivateBox.hidden = mode !== "activate";
   authRecoverBox.hidden = mode !== "recover";
   if (mode === "signup") {
-    void ensureSignupCaptchaReady();
+    void signupCaptcha.ensureReady();
   }
 }
 authModeSignupBtn.onclick = () => toggleAuthBox(authSignupBox.hidden ? "signup" : null);
 authModeActivateBtn.onclick = () => toggleAuthBox(authActivateBox.hidden ? "activate" : null);
 authModeRecoverBtn.onclick = () => toggleAuthBox(authRecoverBox.hidden ? "recover" : null);
+loginForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const state = loginCaptcha.readToken();
+  if (!state.hasConfig) {
+    await loginCaptcha.ensureReady();
+  }
+  const latest = loginCaptcha.readToken();
+  if (latest.required && !latest.token) {
+    setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
+    return;
+  }
+  loginSubmitBtn.disabled = true;
+  ssoLoginBtn.disabled = true;
+  setStatus(loginStatus, "Signing in\u2026", "info");
+  try {
+    await signInWithPassword({
+      email: loginEmail.value.trim(),
+      password: loginPassword.value,
+      captchaCode: latest.token || void 0
+    });
+    loginForm.reset();
+    setStatus(loginStatus, "");
+    await bootstrap();
+  } catch (err) {
+    const msg = formatAuthCaptchaError(err, "Sign-in failed.");
+    setStatus(loginStatus, msg, "error");
+    if (/captcha/i.test(msg) && !latest.required) {
+      void loginCaptcha.ensureReady(true);
+    }
+  } finally {
+    loginPassword.value = "";
+    loginCaptcha.reset();
+    loginSubmitBtn.disabled = false;
+    ssoLoginBtn.disabled = false;
+  }
+};
 signupForm.onsubmit = async (e) => {
   e.preventDefault();
   if (signupPassword.value !== signupPasswordConfirm.value) {
     setStatus(loginStatus, "Passwords do not match.", "error");
     return;
   }
-  if (!signupCaptchaConfig) {
-    await ensureSignupCaptchaReady();
+  if (!signupCaptcha.readToken().hasConfig) {
+    await signupCaptcha.ensureReady();
   }
-  const api2 = getHCaptchaApi();
-  const hcaptchaToken = signupCaptchaToken || (api2 && signupCaptchaWidgetId !== null ? api2.getResponse(signupCaptchaWidgetId) : "");
-  if (signupCaptchaRequired && !hcaptchaToken) {
+  const latest = signupCaptcha.readToken();
+  if (latest.required && !latest.token) {
     setStatus(loginStatus, "Please complete the hCaptcha verification first.", "error");
     return;
   }
@@ -4743,7 +4829,7 @@ signupForm.onsubmit = async (e) => {
       password: signupPassword.value,
       firstName: signupFirstName.value.trim(),
       lastName: signupLastName.value.trim(),
-      captchaCode: hcaptchaToken || void 0
+      captchaCode: latest.token || void 0
     });
     const resErr = typeof res.error_description === "string" && res.error_description || typeof res.error === "string" && res.error || res.isSuccess === false && typeof res.message === "string" && res.message || (res.isSuccess === false ? "Sign-up was rejected by SELISE Blocks IAM." : "");
     if (resErr) {
@@ -4754,13 +4840,15 @@ signupForm.onsubmit = async (e) => {
     toggleAuthBox("activate");
     setStatus(
       loginStatus,
-      `Account created for ${createdEmail}. Check your email to activate your account, then sign in with SSO.`,
+      `Account created for ${createdEmail}. Check your email to activate your account, then sign in.`,
       "success"
     );
   } catch (err) {
-    setStatus(loginStatus, formatSignupError(err), "error");
+    setStatus(loginStatus, formatAuthCaptchaError(err, "Sign-up failed."), "error");
   } finally {
-    resetSignupCaptcha();
+    signupPassword.value = "";
+    signupPasswordConfirm.value = "";
+    signupCaptcha.reset();
     signupSubmitBtn.disabled = false;
   }
 };
@@ -4868,6 +4956,8 @@ logoutBtn.onclick = async () => {
   await signOut();
   appView.hidden = true;
   loginView.hidden = false;
+  loginCaptcha.reset();
+  void loginCaptcha.ensureReady();
   setStatus(loginStatus, "Signed out.", "info");
 };
 saltInput.oninput = updateSaltCount;
@@ -5303,6 +5393,16 @@ backupGenBtn.onclick = async () => {
     setStatus(backupStatus, err instanceof Error ? err.message : "Could not generate backup codes.", "error");
   }
 };
+var idleListenersBound = false;
+var scheduleIdleClear = () => {
+  if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
+  idleClearTimer = window.setTimeout(() => {
+    if (!appView.hidden) {
+      clearSensitiveWorkspaceState();
+      setStatus(statusEl, "Cleared sensitive inputs after 15 minutes of inactivity.", "info");
+    }
+  }, 15 * 6e4);
+};
 async function bootstrap() {
   updateSaltCount();
   const pendingShare = capturePendingMagicLinkFromUrl();
@@ -5337,6 +5437,8 @@ async function bootstrap() {
     loginView.hidden = false;
     appView.hidden = true;
     ssoLoginBtn.disabled = false;
+    loginSubmitBtn.disabled = false;
+    void loginCaptcha.ensureReady();
     const urlAction = parseAuthUrlAction();
     if (urlAction.mode === "activate") {
       toggleAuthBox("activate");
@@ -5390,17 +5492,11 @@ async function bootstrap() {
     const msg = err instanceof Error ? err.message : "Could not check MFA status.";
     setStatus(statusEl, `Backend notice: ${msg}`, "warning");
   }
-  const scheduleIdleClear = () => {
-    if (idleClearTimer !== null) window.clearTimeout(idleClearTimer);
-    idleClearTimer = window.setTimeout(() => {
-      if (!appView.hidden) {
-        clearSensitiveWorkspaceState();
-        setStatus(statusEl, "Cleared sensitive inputs after 15 minutes of inactivity.", "info");
-      }
-    }, 15 * 6e4);
-  };
-  for (const evt of ["pointerdown", "keydown"]) {
-    window.addEventListener(evt, scheduleIdleClear, { passive: true });
+  if (!idleListenersBound) {
+    idleListenersBound = true;
+    for (const evt of ["pointerdown", "keydown"]) {
+      window.addEventListener(evt, scheduleIdleClear, { passive: true });
+    }
   }
   scheduleIdleClear();
   await Promise.all([

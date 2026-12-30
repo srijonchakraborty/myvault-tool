@@ -408,6 +408,27 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
           headers: { "content-type": "application/json" },
         });
       }
+      if (s.includes("/iam/v4/auth/login")) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (!body.captchaCode) {
+          return new Response(
+            JSON.stringify({
+              error: "captcha_enabled",
+              error_description: "Captcha verification is required",
+              captcha_required: true,
+            }),
+            { status: 400, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: "acc-pw-login",
+            refresh_token: "ref-pw-login",
+            expires_in: 900,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
       if (s.includes("/iam/v4/auth/validate-activation")) {
         return new Response(JSON.stringify({ valid: true }), { status: 200, headers: { "content-type": "application/json" } });
       }
@@ -433,6 +454,18 @@ describe("frontend @seliseblocks/client modules (src/lib/blocks/*)", () => {
       const opts = await auth.fetchLoginOptions();
       assert.ok(opts.length >= 2);
       assert.equal(opts.some((o) => o.name === "Blocks SSO"), true);
+      await assert.rejects(
+        () => auth.signInWithPassword({ email: "new@example.com", password: "StrongPassword!123" }),
+        /Captcha verification is required/
+      );
+      await auth.signInWithPassword({
+        email: "new@example.com",
+        password: "StrongPassword!123",
+        captchaCode: "hcap-tok-login",
+      });
+      assert.equal(client.getInMemoryAccessToken(), "acc-pw-login");
+      client.clearInMemoryTokens();
+
       await auth.signUpAccount({
         email: "new@example.com",
         password: "StrongPassword!123",
